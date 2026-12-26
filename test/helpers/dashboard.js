@@ -54,7 +54,7 @@ function loadDashboard({ start = Date.UTC(2026, 10, 8, 12, 0, 0), storage = {} }
     gpsState, gpsUsable, battState, hasSensor, SENSOR, modeName, rcFields, rssiRaw, homeDist, lossPct, sti, mapMessage,
     predictPath, pathPoint, ceilLabels, LIM, ALT, altLimit, altOver, geomHas, AS, busy, trackBusy, setBusyEl: (e) => { busyEl = e; }, busyCount: () => busyN,
     ok: () => ok, bad: () => bad, home: () => Home, tail: () => tail, dropTail: () => { tail = null; },
-    setPredT: (v) => { predT = v; }, getPredT: () => predT, snack: $('snack'), tiles: () => $('tiles').innerHTML, sens: () => $('sens').innerHTML,
+    setPredT: (v) => { predT = v; }, getPredT: () => predT, v3dBuildAircraft, v3dShadowMatrix, v3dAbout, v3dNoise, V3D_SUN, M4, snack: $('snack'), tiles: () => $('tiles').innerHTML, sens: () => $('sens').innerHTML,
     last: () => lastRx })`, sandbox);
   // Deliver one datagram "now".
   const feed = (buf) => D.feed(new Uint8Array(buf));

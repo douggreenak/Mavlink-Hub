@@ -378,6 +378,12 @@ top of the script in `index.html` with its id, name, `CRC_EXTRA` and fields in w
 
 *Each choice shows its size before you commit. What is saved is listed below, and you can delete an area or a whole layer.*
 
+## 3D views
+
+The aircraft in *3D Vision* is a generic light aircraft, not a model of yours. The telemetry carries no servo positions, so its
+ailerons, elevator and rudder move from how the aircraft is rotating; they show the direction of each input, not its exact amount.
+The propeller follows the throttle. The sun and clouds are fixed scenery, not the real weather or time of day.
+
 ## Predicted path
 
 <img src="docs/screenshots/map-path.jpg" alt="The map with the predicted path">

@@ -517,7 +517,7 @@ function render(){
    ['Distance from start',noGps||hm==null?'–':f(CV.len(hm)),UN.len()+(Home?' from home':' from start')],
    ['RSSI',f(rssiRaw()),'raw'],['Pitch',f(Z.pitch*57.2958),'°'],['Roll',f(Z.roll*57.2958),'°'],
    ['Flight mode',modeName(hb)||'–','flight mode']];
-  if(!editing||!$('tiles').innerHTML)setHTML($('tiles'),T.map(([k,v,u,c])=>tileHTML(k,v,u,c)).join(''));
+  if(!editing||$('tiles')._units!==cfg.units)($('tiles')._units=cfg.units,setHTML)($('tiles'),T.map(([k,v,u,c])=>tileHTML(k,v,u,c)).join(''));
   const n=rc.chancount||0;let h='';
   for(let i=1;i<=n&&i<=18;i++){const v=rc['chan'+i+'_raw'],okc=v>0&&v!==65535; // 0 / 65535 = channel not available
    h+=`<div>CH${i} ${okc?v:'–'}<div class="bar"><i style="width:${okc?clamp((v-1000)/10,0,100):0}%"></i></div></div>`}
@@ -741,35 +741,119 @@ function v3dMesh(){
   f32(){return new Float32Array(a)}};
  return m;
 }
-// A plain light-aircraft model: fuselage, canopy, tapered wings with dihedral, tail, and tiny navigation lights (left red, right green).
-function v3dBuildPlane(){
- const m=v3dMesh(),body=[.86,.87,.89],belly=[.62,.64,.68],glass=[.17,.21,.27],dark=[.30,.32,.36],red=[.85,.12,.12],green=[.12,.75,.25];
- const rings=[[-3.3,.06,.06,.3],[-2.4,.14,.17,.22],[-1.2,.3,.34,.05],[0,.42,.46,0],[1.2,.42,.45,0],[2.2,.33,.34,0],[3,.2,.2,0],[3.2,.12,.12,0],[3.3,.05,.05,0]],n=12;
- const ring=r=>Array.from({length:n},(_,k)=>{const t=k*2*Math.PI/n;return[r[1]*Math.cos(t),r[3]+r[2]*Math.sin(t),r[0]]});
- for(let i=0;i<rings.length-1;i++){
-  const A=ring(rings[i]),B=ring(rings[i+1]),zm=(rings[i][0]+rings[i+1][0])/2,ref=[0,rings[i][3]/2+rings[i+1][3]/2,zm];
-  for(let k=0;k<n;k++)m.quad(A[k],A[(k+1)%n],B[(k+1)%n],B[k],k>6&&k<11?belly:body,ref)}
- const cc=[0,.38,.55],rx=.3,ry=.3,rz=.85,P=(la,lo)=>[cc[0]+rx*Math.cos(la)*Math.cos(lo),cc[1]+ry*Math.sin(la),cc[2]+rz*Math.cos(la)*Math.sin(lo)];
- for(let i=0;i<5;i++)for(let k=0;k<10;k++){const a0=i*Math.PI/2/5,a1=(i+1)*Math.PI/2/5,b0=k*2*Math.PI/10,b1=(k+1)*2*Math.PI/10;m.quad(P(a0,b0),P(a0,b1),P(a1,b1),P(a1,b0),glass,cc)}
- for(const s of[-1,1]){
-  const lit=s<0?red:green,up=(p,t)=>[p[0],p[1]+t,p[2]];
-  const rl=[s*.38,.02,.95],rt=[s*.38,.02,-.55],tt=[s*4.2,.57,-.35],tl=[s*4.2,.57,.45];
-  m.hex([rl,rt,tt,tl,up(rl,.1),up(rt,.1),up(tt,.05),up(tl,.05)],body,[belly,body,body,body,body,body]);
-  m.box(s*4.25,.62,.05,.05,.04,.07,lit);
-  const sl=[s*.1,.27,-2.6],st=[s*.1,.27,-3.25],t2=[s*1.7,.31,-3.3],l2=[s*1.7,.31,-2.9];
-  m.hex([sl,st,t2,l2,up(sl,.05),up(st,.05),up(t2,.03),up(l2,.03)],body,[belly,body,body,body,body,body]);
- }
- m.hex([[-.03,.3,-2.1],[-.03,.3,-3.3],[.03,.3,-3.3],[.03,.3,-2.1],[-.02,1.35,-3],[-.02,1.35,-3.35],[.02,1.35,-3.35],[.02,1.35,-3]],dark);
- return m.f32();
+// ---- The aircraft model: a low-wing light aircraft with aerofoil wings, moving control surfaces and a propeller ----
+// Smooth surfaces are built from rings of points (rows along the part, each ring closed); normals are averaged from the neighbouring
+// points so the paint shades and reflects as a curve rather than in facets.
+function v3dLoft(m,rings,colour){
+ const R=rings.length,K=rings[0].length,sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+ const nrm=rings.map((ring,i)=>{
+  const mid=[0,1,2].map(c=>ring.reduce((s,p)=>s+p[c],0)/K);
+  return ring.map((p,k)=>{
+   const u=sub(rings[Math.min(R-1,i+1)][k],rings[Math.max(0,i-1)][k]),v=sub(ring[(k+1)%K],ring[(k+K-1)%K]);
+   let n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]],l=Math.hypot(...n);
+   const out=sub(p,mid);
+   if(l<1e-9){n=out;l=Math.hypot(...out)||1}
+   if(n[0]*out[0]+n[1]*out[1]+n[2]*out[2]<0)l=-l;
+   return n.map(x=>x/l)})});
+ for(let i=0;i<R-1;i++)for(let k=0;k<K;k++){
+  const c=colour(i,k),q=(a,b)=>{const p=rings[a][b],n=nrm[a][b];m.a.push(p[0],p[1],p[2],c[0],c[1],c[2],n[0],n[1],n[2])},k1=(k+1)%K;
+  q(i,k);q(i,k1);q(i+1,k1);q(i,k);q(i+1,k1);q(i+1,k)}
 }
-function v3dBuildShadow(){
- const m=v3dMesh();for(let k=0;k<16;k++){const a=k*2*Math.PI/16,b=(k+1)*2*Math.PI/16;m.tri([0,0,0],[Math.sin(a),0,Math.cos(a)],[Math.sin(b),0,Math.cos(b)],[0,0,0],[0,-1,0])}
- return m.f32();
+function v3dCap(m,ring,colour,inside){ // close the end of a loft with a flat fan
+ const mid=[0,1,2].map(c=>ring.reduce((s,p)=>s+p[c],0)/ring.length);
+ ring.forEach((p,k)=>m.tri(mid,p,ring[(k+1)%ring.length],colour,inside));
+}
+// An aerofoil cross-section between two fractions of the chord, as a closed loop: along the top from x0 to x1, back along the bottom.
+function v3dFoil(x0,x1,thick){
+ const n=9,top=[],bot=[],yt=x=>thick/.2*(.2969*Math.sqrt(x)-.126*x-.3516*x*x+.2843*x*x*x-.1015*x*x*x*x);
+ for(let i=0;i<=n;i++){const t=i/n,x=x0+(x1-x0)*(x0===0?t*t:t);top.push([x,yt(x)+.002]);bot.push([x,-yt(x)*.75-.002])}
+ return top.concat(bot.reverse());
+}
+// One stretch of a wing or tail surface. `at(s)` gives the leading edge [x,y,z] and chord at span fraction s; thickness runs along `up`.
+function v3dPanel(m,at,spans,x0,x1,thick,up,colour){
+ const foil=v3dFoil(x0,x1,thick),rings=spans.map(s=>{const{le,c}=at(s);return foil.map(([x,y])=>[le[0]+up[0]*y*c,le[1]+up[1]*y*c,le[2]-x*c+up[2]*y*c])});
+ v3dLoft(m,rings,colour);
+ for(const[r,o]of[[rings[0],rings[1]],[rings[rings.length-1],rings[rings.length-2]]])v3dCap(m,r,colour(0,0),[0,1,2].map(k=>o.reduce((s,p)=>s+p[k],0)/o.length));
+}
+function v3dBuildAircraft(){
+ const WHITE=[.91,.92,.94],GREY=[.66,.68,.72],BLUE=[.07,.27,.68],GOLD=[.93,.62,.10],GLASS=[.07,.11,.18],DARK=[.13,.14,.16];
+ const body=v3dMesh(),glass=v3dMesh(),lamps=[],surfaces=[];
+ const N=28,ring=(z,rx,ry,cy)=>Array.from({length:N},(_,k)=>{const t=k*2*Math.PI/N;return[rx*Math.cos(t),cy+ry*Math.sin(t),z]});
+ // fuselage, tail cone to cowling, with a blue cheat line down each side
+ const F=[[-3.32,.02,.03,.31],[-3,.08,.09,.28],[-2.4,.14,.17,.22],[-1.8,.21,.24,.14],[-1.2,.28,.32,.07],[-.4,.38,.43,.01],[.5,.43,.47,0],[1.4,.42,.45,0],[2.2,.37,.38,-.01],[2.24,.37,.38,-.01],[2.7,.33,.33,0],[2.95,.28,.28,0]];
+ const rings=F.map(r=>ring(...r));
+ v3dLoft(body,rings,(i,k)=>{const s=Math.sin((k+.5)*2*Math.PI/N);return i>=9?BLUE:s>-.34&&s<-.05?BLUE:s>-.46&&s<=-.34?GOLD:s<-.7?GREY:WHITE});
+ v3dCap(body,rings[rings.length-1],DARK,[0,0,0]);
+ v3dLoft(body,[[2.95,.17],[3.08,.155],[3.22,.115],[3.33,.065],[3.4,.008]].map(([z,r])=>ring(z,r,r,0)),()=>GOLD);   // spinner
+ // canopy: a long glass bubble with a painted frame hoop
+ v3dLoft(glass,[[-.62,.02,.02,.4],[-.3,.19,.17,.4],[.15,.27,.29,.4],[.6,.29,.34,.39],[1.05,.26,.29,.39],[1.4,.17,.18,.39],[1.62,.02,.03,.4]].map(r=>ring(...r)),()=>GLASS);
+ v3dLoft(body,[[.56,.297,.347,.39],[.64,.297,.347,.39]].map(r=>ring(...r)),()=>WHITE);
+ // wings and tail
+ const lerp=(a,b,t)=>a+(b-a)*t,UP=[0,1,0];
+ const hinge=(at,xh,s0,s1,move,kind,side)=>{ // the hinge line of a control surface, and which way is a positive deflection
+  const pt=s=>{const{le,c}=at(s);return[le[0],le[1],le[2]-xh*c]},p=pt(s0),q=pt(s1),l=Math.hypot(q[0]-p[0],q[1]-p[1],q[2]-p[2]),d=q.map((v,i)=>(v-p[i])/l);
+  // trailing edge (towards -z) moved by a small turn about d is d x (0,0,-1) = (-d.y, d.x, 0): positive means down (or right for the rudder)
+  const sign=kind==='rud'?Math.sign(-d[1]):Math.sign(-d[0]);
+  surfaces.push({m:move,p,d,sign,kind,side})};
+ for(const s of[-1,1]){
+  const wing=t=>{const k=Math.min(t,1),tip=Math.max(0,t-1)/.035,c=lerp(1.52,.8,k)*(1-.55*tip*tip);return{le:[s*lerp(.2,4.2,t),lerp(0,.57,k),lerp(.97,.45,k)-.22*tip*tip],c}};
+  const paint=i=>WHITE,tipPaint=()=>BLUE;
+  v3dPanel(body,wing,[0,.22,.44],0,1,.12,UP,paint);
+  v3dPanel(body,wing,[.44,.68,.88],0,.73,.12,UP,paint);
+  v3dPanel(body,wing,[.88,.94],0,1,.12,UP,()=>GOLD);
+  v3dPanel(body,wing,[.94,1,1.018,1.03,1.035],0,1,.12,UP,tipPaint);
+  const ail=v3dMesh();v3dPanel(ail,wing,[.445,.66,.875],.74,1,.12,UP,()=>BLUE);hinge(wing,.74,.445,.875,ail,'ail',s);
+  const tail=t=>({le:[s*lerp(.06,1.75,t),lerp(.27,.31,t),lerp(-2.55,-2.92,t)],c:lerp(.78,.42,t)});
+  v3dPanel(body,tail,[0,.5,1],0,.62,.09,UP,()=>WHITE);
+  const el=v3dMesh();v3dPanel(el,tail,[.08,.55,1],.63,1,.09,UP,()=>WHITE);hinge(tail,.63,.08,1,el,'elev',s);
+  lamps.push({p:[s*4.36,.575,.1],c:s<0?[1,.12,.1]:[.1,1,.3]});
+ }
+ const fin=t=>({le:[0,lerp(.3,1.45,t),lerp(-2.05,-3.02,t)],c:lerp(1.27,.42,t)});
+ v3dPanel(body,fin,[0,.35,.72],0,.64,.085,[1,0,0],()=>WHITE);v3dPanel(body,fin,[.72,1],0,.64,.085,[1,0,0],()=>BLUE);
+ const rud=v3dMesh();v3dPanel(rud,fin,[.02,.5,1],.65,1,.085,[1,0,0],(i)=>BLUE);hinge(fin,.65,.02,1,rud,'rud',0);
+ // propeller (turns about +z, at the spinner) and the faint disc it makes at speed
+ const prop=v3dMesh(),disc=v3dMesh();
+ for(const a of[0,Math.PI]){
+  const ca=Math.cos(a),sa=Math.sin(a),turn=([x,y,z])=>[x*ca-y*sa,x*sa+y*ca,z];
+  const blade=[[.12,.05,.9],[.35,.095,.62],[.65,.085,.42],[.92,.065,.31],[1.08,.02,.28]].map(([r,w,pitch])=>Array.from({length:8},(_,k)=>{
+   const t=k*Math.PI/4,u=w*Math.cos(t),v=.012*Math.sin(t),cp=Math.cos(pitch),sp=Math.sin(pitch);return turn([u*cp-v*sp,r,3.02+u*sp+v*cp])}));
+  v3dLoft(prop,blade,i=>i>=3?GOLD:DARK)}
+ for(let k=0;k<36;k++){const a=k*Math.PI/18,b=(k+1)*Math.PI/18;
+  disc.tri([0,0,3.03],[1.08*Math.cos(a),1.08*Math.sin(a),3.03],[1.08*Math.cos(b),1.08*Math.sin(b),3.03],[.5,.52,.55],[0,0,0])}
+ lamps.push({p:[0,.34,-3.36],c:[1,1,.95]});
+ const lamp=v3dMesh();{const P=[[1,0,0],[0,1,0],[-1,0,0],[0,-1,0]];for(let k=0;k<4;k++)for(const z of[-1,1])lamp.tri(P[k],P[(k+1)%4],[0,0,z],[1,1,1],[0,0,0])}
+ return{body:body.f32(),glass:glass.f32(),prop:prop.f32(),disc:disc.f32(),surfaces:surfaces.map(s=>({...s,m:s.m.f32()})),lamps,lamp:lamp.f32()};
+}
+// Rotation by `ang` about the line through p with unit direction d, applied before matrix a.
+function v3dAbout(a,p,d,ang){
+ const[x,y,z]=d,c=Math.cos(ang),s=Math.sin(ang),t=1-c;
+ const R=Float32Array.of(t*x*x+c,t*x*y+s*z,t*x*z-s*y,0, t*x*y-s*z,t*y*y+c,t*y*z+s*x,0, t*x*z+s*y,t*y*z-s*x,t*z*z+c,0, 0,0,0,1);
+ for(let i=0;i<3;i++)R[12+i]=p[i]-(R[i]*p[0]+R[4+i]*p[1]+R[8+i]*p[2]);
+ return M4.mul(new Float32Array(16),a,R);
+}
+// Flattens whatever is drawn onto the plane through g with normal n, along the sunlight: the aircraft's shadow on the ground.
+function v3dShadowMatrix(g,n){
+ const S=V3D_SUN,ns=n[0]*S[0]+n[1]*S[1]+n[2]*S[2],ng=n[0]*g[0]+n[1]*g[1]+n[2]*g[2],M=M4.id();
+ for(let c=0;c<3;c++)for(let r=0;r<3;r++)M[c*4+r]=(c===r?1:0)-S[r]*n[c]/ns;
+ for(let r=0;r<3;r++)M[12+r]=S[r]*ng/ns;
+ return M;
+}
+// The height and slope of the near terrain mesh itself (not the raw elevation), so the shadow lies exactly on what is drawn.
+function v3dMeshGround(x,z){
+ const C=V3D_C,x0=Math.floor(x/C)*C,z0=Math.floor(z/C)*C,fx=(x-x0)/C,fz=(z-z0)/C;
+ const a=v3dElev(x0,z0),b=v3dElev(x0+C,z0),c=v3dElev(x0,z0+C),d=v3dElev(x0+C,z0+C);
+ const dx=fz>fx?d-c:b-a,dz=fz>fx?c-a:d-b,y=a+dx*fx+dz*fz,l=Math.hypot(dx/C,1,dz/C);
+ return{y,n:[-dx/C/l,1/l,-dz/C/l]};
 }
 // Natural, muted ground colours by height above sea level; amber/red only where the terrain warning applies.
 const V3D_WATER=[.22,.32,.42],V3D_LOW=[.31,.40,.27],V3D_MID=[.47,.44,.32],V3D_HI=[.58,.54,.47],V3D_ROCK=[.73,.72,.71];
 const V3D_RED=[.80,.17,.13],V3D_AMB=[.88,.66,.16];
 const v3dLerp=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];
+// Smooth repeatable noise in 0..1, fixed to the world so it does not crawl as the mesh moves.
+function v3dNoise(x,y){
+ const xi=Math.floor(x),yi=Math.floor(y),fx=x-xi,fy=y-yi,u=fx*fx*(3-2*fx),v=fy*fy*(3-2*fy),h=(a,b)=>{const s=Math.sin(a*127.1+b*311.7)*43758.5453;return s-Math.floor(s)};
+ return(h(xi,yi)*(1-u)+h(xi+1,yi)*u)*(1-v)+(h(xi,yi+1)*(1-u)+h(xi+1,yi+1)*u)*v;
+}
 // Colour of one terrain vertex. Returns [colour, warning level 0/1/2] (1 = within 30 m of the aircraft's height, 2 = above it).
 function v3dTerrCol(h,warn,pa){
  const abs=h+(DEM.ref||0);
@@ -787,7 +871,10 @@ function v3dBuildTerrain(px,pz,planeAlt,warn,far){
   hh[k]=h;ww[k]=w;cc.set(c,k*3)}
  for(let j=0;j<S;j++)for(let i=0;i<S;i++){ // normals from the neighbouring heights
   const k=j*S+i,dx=(hh[j*S+Math.min(S-1,i+1)]-hh[j*S+Math.max(0,i-1)])/(C*(i>0&&i<S-1?2:1)),dz=(hh[Math.min(S-1,j+1)*S+i]-hh[Math.max(0,j-1)*S+i])/(C*(j>0&&j<S-1?2:1)),l=Math.hypot(dx,1,dz);
-  nn[k*3]=-dx/l;nn[k*3+1]=1/l;nn[k*3+2]=-dz/l}
+  nn[k*3]=-dx/l;nn[k*3+1]=1/l;nn[k*3+2]=-dz/l;
+  if(!ww[k]&&hh[k]+(DEM.ref||0)>=1){ // patches of darker and lighter growth, and bare rock where it is steep (shows in Synthetic mode)
+   const x=gx+(i-N/2)*C,z=gz+(j-N/2)*C,shade=1+.34*(v3dNoise(x/420,z/420)-.5)+.18*(v3dNoise(x/130,z/130)-.5),rock=clamp((.93-1/l)/.2,0,1);
+   for(let a=0;a<3;a++)cc[k*3+a]=(cc[k*3+a]*(1-rock)+V3D_ROCK[a]*.75*rock)*shade}}
  const tris=new Float32Array(N*N*6*9),G=4,lines=new Float32Array(far?0:(N/G+1)*(S+0)*4*9*2);let o=0,q=0;
  const put=(arr,off,i,j,dy,lc)=>{const k=j*S+i;
   arr[off]=gx+(i-N/2)*C;arr[off+1]=hh[k]+dy;arr[off+2]=gz+(j-N/2)*C;
@@ -847,32 +934,76 @@ function v3dTexUpdate(gl,mode,org,lat,lon,now){
 }
 
 // ---- Shaders ----
-let v3dGL=null,v3dProgM=null,v3dProgS=null,v3dLoc={},v3dSLoc={},v3dBuf={},v3dTerrKey='',v3dTerrKey2='';
+let v3dGL=null,v3dProgM=null,v3dSkyP=null,v3dLoc={},v3dBuf={},v3dTerrKey='',v3dTerrKey2='';
+const V3A={prop:0,ail:0,elev:0,rud:0,roll:null,pitch:0,hdg:0}; // the model's moving parts
 let v3dCam='chase',v3dTerr='sat',v3dHudOn=true,v3dYaw=0,v3dPit=.2,v3dDist=22,v3dFov=1.05;
 let v3dTaws=0,v3dCH=0,v3dInfoT=0,v3dInfoS='',v3dLoadS='',v3dDrag=null,v3dPinch=0;
 const V3D_CAMS=[['chase','Chase'],['cockpit','Cockpit'],['orbit','Orbit']],V3D_TERRS=[['sat','Satellite'],['map','Map'],['svt','Synthetic']];
+// The sun: from the south-west-ish and about 42 degrees up. One direction for the sky, the lighting, the reflections and the shadow.
+const V3D_SUN=(v=>{const l=Math.hypot(...v);return v.map(x=>x/l)})([-.35,.6,-.55]);
+const V3D_HOR=[.74,.81,.88],V3D_ZEN=[.24,.43,.71]; // hazy horizon, deeper blue overhead (also the distance fog colour)
+const v3dVec=v=>'vec3('+v.map(x=>x.toFixed(5)).join(',')+')';
 const v3dVS=`attribute vec3 aP,aC,aN;uniform mat4 uVP,uM;uniform vec3 uEye;uniform float uFa,uFb;uniform vec4 uTR,uTR2,uTR3;
-varying vec3 vC,vN;varying float vF;varying vec2 vT,vT2,vT3;
-void main(){vec4 w=uM*vec4(aP,1.);vN=(uM*vec4(aN,0.)).xyz;vC=aC;vF=smoothstep(uFa,uFb,length(w.xyz-uEye));
+varying vec3 vC,vN,vV,vW;varying float vF;varying vec2 vT,vT2,vT3;
+void main(){vec4 w=uM*vec4(aP,1.);vN=(uM*vec4(aN,0.)).xyz;vC=aC;vW=w.xyz;vV=uEye-w.xyz;vF=smoothstep(uFa,uFb,length(vV));
 vT=vec2((w.x-uTR.x)/uTR.z,(uTR.y-w.z)/uTR.w);vT2=vec2((w.x-uTR2.x)/uTR2.z,(uTR2.y-w.z)/uTR2.w);vT3=vec2((w.x-uTR3.x)/uTR3.z,(uTR3.y-w.z)/uTR3.w);gl_Position=uVP*w;}`;
-const v3dFS=`#ifdef GL_FRAGMENT_PRECISION_HIGH
+const v3dPrec=`#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
 precision mediump float;
 #endif
-varying vec3 vC,vN;varying float vF;varying vec2 vT,vT2,vT3;uniform vec3 uFog;uniform float uLit,uAlpha,uTexMix,uTexMix2,uTexMix3;uniform sampler2D uTex,uTex2,uTex3;
+`;
+// uGloss: how shiny (the aircraft). uGrain: fine ground texture up close (the terrain). uDark: draw as shadow.
+const v3dFS=v3dPrec+`varying vec3 vC,vN,vV,vW;varying float vF;varying vec2 vT,vT2,vT3;uniform vec3 uFog;uniform float uLit,uAlpha,uGloss,uGrain,uDark,uTexMix,uTexMix2,uTexMix3;uniform sampler2D uTex,uTex2,uTex3;
+const vec3 SUN=${v3dVec(V3D_SUN)},ZEN=${v3dVec(V3D_ZEN)};
 float edge(vec2 t){return smoothstep(0.,.05,min(min(t.x,1.-t.x),min(t.y,1.-t.y)));}
+float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);}
 void main(){
- float d=max(dot(normalize(vN),normalize(vec3(.35,.75,.45))),0.);vec3 base=vC;
+ vec3 n=normalize(vN),v=normalize(vV),base=vC;
  if(uTexMix>0.){vec4 t=texture2D(uTex,vT);base=mix(base,t.rgb,uTexMix*edge(vT)*t.a);}
  if(uTexMix2>0.){vec4 t=texture2D(uTex2,vT2);base=mix(base,t.rgb,uTexMix2*edge(vT2)*t.a);}
  if(uTexMix3>0.){vec4 t=texture2D(uTex3,vT3);base=mix(base,t.rgb,uTexMix3*edge(vT3)*t.a);}
- vec3 c=mix(base,base*(.58+.5*d),uLit);gl_FragColor=vec4(mix(c,uFog,vF),uAlpha);}`;
+ if(uGrain>0.){float near=1.-smoothstep(80.,700.,length(vV));if(near>0.)base*=1.+uGrain*near*(noise(vW.xz*.23)*.6+noise(vW.xz*1.1)*.4-.5)*.28;}
+ // blue light from the sky above, warm light bounced off the ground below, and the sun itself
+ vec3 light=mix(vec3(.50,.45,.40),vec3(.68,.74,.86),n.y*.5+.5)*.80+vec3(1.,.94,.82)*max(dot(n,SUN),0.)*.60;
+ vec3 c=mix(base,base*light,uLit);
+ if(uGloss>0.){
+  vec3 r=reflect(-v,n),env=mix(vec3(.24,.26,.22),uFog,smoothstep(-.12,.08,r.y));env=mix(env,ZEN,smoothstep(.1,.85,r.y));
+  float fr=pow(1.-max(dot(n,v),0.),3.);
+  c=mix(c,env,uGloss*(.07+.5*fr));c+=vec3(1.,.95,.84)*pow(max(dot(n,normalize(SUN+v)),0.),90.)*uGloss*.85;}
+ c=mix(c,vec3(.02,.03,.06),uDark);
+ vec3 haze=uFog+vec3(.13,.08,.0)*pow(max(dot(-v,SUN),0.),6.);   // warmer looking towards the sun, as the sky is
+ gl_FragColor=vec4(mix(c,haze,vF),uAlpha);}`;
 const v3dSkyVS=`attribute vec2 aQ;uniform vec3 uF,uR,uU;uniform vec2 uT;varying vec3 vD;
 void main(){vD=uF+uR*aQ.x*uT.x+uU*aQ.y*uT.y;gl_Position=vec4(aQ,.9999,1.);}`;
-const v3dSkyFS=`precision mediump float;varying vec3 vD;uniform vec3 uHor,uZen;
-void main(){float t=normalize(vD).y;gl_FragColor=vec4(t<0.?uHor:mix(uHor,uZen,pow(t,.5)),1.);}`;
-const V3D_HOR=[.74,.81,.88],V3D_ZEN=[.27,.45,.70]; // hazy horizon, deeper blue overhead (also the distance fog colour)
+const v3dSkyFS=v3dPrec+`varying vec3 vD;uniform vec3 uHor,uZen;
+const vec3 SUN=${v3dVec(V3D_SUN)};
+float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);}
+float fbm(vec2 p){float s=0.,a=.5;for(int i=0;i<4;i++){s+=a*noise(p);p=p*2.03+vec2(17.1,9.2);a*=.5;}return s+a*.5;}
+float soft(vec2 p){return noise(p)*.5+noise(p*2.03+vec2(17.1,9.2))*.25+.125;}
+void main(){
+ vec3 d=normalize(vD);float t=d.y,s=max(dot(d,SUN),0.);
+ vec3 col=t<0.?uHor:mix(uHor,uZen,pow(t,.55));
+ col+=vec3(.13,.08,.0)*pow(s,6.)+vec3(1.,.9,.7)*pow(s,250.)*.45;
+ col=mix(col,vec3(1.,.98,.92),smoothstep(.99985,.99993,s));
+ if(t>0.){ // scattered cumulus on a layer overhead, thinning into the haze at the horizon
+  vec2 p=d.xz/(t+.1)*1.5;float cover=0.,f=0.;if(t>.01){f=fbm(p);cover=smoothstep(.50,.76,f)*smoothstep(.01,.16,t);}
+  vec3 cloud=mix(vec3(.72,.77,.85),vec3(1.,.99,.97),smoothstep(.0,.16,soft(p)-soft(p+SUN.xz*.22)+.06));
+  col=mix(col,cloud,cover*.9);}
+ gl_FragColor=vec4(col,1.);}`;
+const v3dSkyProgram=(gl,prog)=>{const p=prog(v3dSkyVS,v3dSkyFS,['aQ']),o={p,buf:gl.createBuffer()};
+ for(const n of['uF','uR','uU','uT','uHor','uZen'])o[n]=gl.getUniformLocation(p,n);
+ gl.bindBuffer(gl.ARRAY_BUFFER,o.buf);gl.bufferData(gl.ARRAY_BUFFER,Float32Array.of(-1,-1,1,-1,1,1,-1,-1,1,1,-1,1),gl.STATIC_DRAW);return o};
+// Draw the sky behind everything for a camera looking along f (r = right, u = up), th = tan(half the vertical field of view).
+function v3dDrawSky(gl,sky,f,r,u,th,aspect){
+ gl.disable(gl.DEPTH_TEST);gl.useProgram(sky.p);
+ gl.uniform3fv(sky.uF,f);gl.uniform3fv(sky.uR,r);gl.uniform3fv(sky.uU,u);gl.uniform2f(sky.uT,th*aspect,th);gl.uniform3fv(sky.uHor,V3D_HOR);gl.uniform3fv(sky.uZen,V3D_ZEN);
+ gl.bindBuffer(gl.ARRAY_BUFFER,sky.buf);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,8,0);
+ for(let i=1;i<3;i++)gl.disableVertexAttribArray(i);
+ gl.drawArrays(gl.TRIANGLES,0,6);gl.enable(gl.DEPTH_TEST);
+}
 
 function v3dResetCam(){
  if(v3dCam==='orbit'){v3dYaw=.7;v3dPit=.3;v3dDist=30}else{v3dYaw=0;v3dPit=.2;v3dDist=22}
@@ -897,8 +1028,14 @@ function v3dInit(){
  wrap.addEventListener('touchstart',e=>{const t=e.touches;if(t.length===1){v3dDrag=[t[0].clientX,t[0].clientY];v3dPinch=0}else if(t.length===2){v3dDrag=null;v3dPinch=pd(t)}},{passive:true});
  wrap.addEventListener('touchmove',e=>{const t=e.touches;if(t.length===1)drag(t[0].clientX,t[0].clientY);else if(t.length===2&&v3dPinch){const d=pd(t);if(d>0)zoom(v3dPinch/d);v3dPinch=d}},{passive:true});
  wrap.addEventListener('touchend',()=>{v3dDrag=null;v3dPinch=0},{passive:true});
+ // A phone coming back from the background, or a graphics driver restart, throws the 3D context away. Ask for it back and rebuild.
+ $('gl3d').addEventListener('webglcontextlost',e=>{e.preventDefault();v3dGL=null});
+ $('gl3d').addEventListener('webglcontextrestored',()=>{for(const L of V3T.L){L.layer=null;L.has=false}v3dTerrKey=v3dTerrKey2='';v3dSetupGL()});
+ v3dSetupGL();
+}
+function v3dSetupGL(){
  // WebGL. The headless test DOM has no real context, so bail out quietly without one.
- let gl=null;try{gl=$('gl3d').getContext('webgl',{antialias:true,alpha:false})||$('gl3d').getContext('experimental-webgl')}catch(e){}
+ let gl=null;try{gl=$('gl3d').getContext('webgl',{antialias:true,alpha:false,stencil:true})||$('gl3d').getContext('experimental-webgl')}catch(e){}
  const probe=gl&&gl.createProgram&&gl.createProgram();
  if(!gl||!gl.createProgram||!probe)return;
  gl.deleteProgram(probe);
@@ -909,11 +1046,11 @@ function v3dInit(){
    attrs.forEach((a,i)=>gl.bindAttribLocation(p,i,a));gl.linkProgram(p);
    if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));return p};
   const locs=(p,names)=>{const o={};for(const n of names)o[n]=gl.getUniformLocation(p,n);return o};
-  v3dProgM=prog(v3dVS,v3dFS,['aP','aC','aN']);v3dLoc=locs(v3dProgM,['uVP','uM','uEye','uFa','uFb','uFog','uLit','uAlpha','uTR','uTR2','uTR3','uTex','uTex2','uTex3','uTexMix','uTexMix2','uTexMix3']);
-  v3dProgS=prog(v3dSkyVS,v3dSkyFS,['aQ']);v3dSLoc=locs(v3dProgS,['uF','uR','uU','uT','uHor','uZen']);
+  v3dProgM=prog(v3dVS,v3dFS,['aP','aC','aN']);v3dLoc=locs(v3dProgM,['uVP','uM','uEye','uFa','uFb','uFog','uLit','uAlpha','uGloss','uGrain','uDark','uTR','uTR2','uTR3','uTex','uTex2','uTex3','uTexMix','uTexMix2','uTexMix3']);
+  v3dSkyP=v3dSkyProgram(gl,prog);
   const buf=(arr,dyn)=>{const b={buf:gl.createBuffer(),n:0};if(arr)v3dUpload(gl,b,arr,dyn);return b};
-  v3dBuf={plane:buf(v3dBuildPlane()),shadow:buf(v3dBuildShadow()),terrain:buf(null),terrain2:buf(null),lines:buf(null),sky:{buf:gl.createBuffer(),n:6}};
-  gl.bindBuffer(gl.ARRAY_BUFFER,v3dBuf.sky.buf);gl.bufferData(gl.ARRAY_BUFFER,Float32Array.of(-1,-1,1,-1,1,1,-1,-1,1,1,-1,1),gl.STATIC_DRAW);
+  const air=v3dBuildAircraft();
+  v3dBuf={terrain:buf(null),terrain2:buf(null),lines:buf(null),body:buf(air.body),glass:buf(air.glass),prop:buf(air.prop),disc:buf(air.disc),lamp:buf(air.lamp),lampData:air.lamp,lamps:air.lamps,surfaces:air.surfaces.map(s=>({...s,b:buf(s.m)}))};
   // textures: a 1x1 stand-in (a sampler must always have something bound) and the map imagery
   V3T.dummy=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,V3T.dummy);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([128,128,128,0]));
   for(const L of V3T.L){
@@ -927,8 +1064,9 @@ function v3dInit(){
  }catch(err){v3dGL=null;$('v3dInfo').textContent='3D view unavailable: '+err.message}
 }
 function v3dUpload(gl,b,arr,dyn){gl.bindBuffer(gl.ARRAY_BUFFER,b.buf);gl.bufferData(gl.ARRAY_BUFFER,arr,dyn?gl.DYNAMIC_DRAW:gl.STATIC_DRAW);b.n=arr.length/9}
+const v3dDpr=()=>Math.min(2,window.devicePixelRatio||1);
 function v3dResize(){
- const wrap=$('v3dWrap'),dpr=window.devicePixelRatio||1,w=Math.round(wrap.clientWidth*dpr),h=Math.round(wrap.clientHeight*dpr);
+ const wrap=$('v3dWrap'),dpr=v3dDpr(),w=Math.round(wrap.clientWidth*dpr),h=Math.round(wrap.clientHeight*dpr);
  if(w<2||h<2)return;
  for(const id of['gl3d','hud3d']){const c=$(id);if(c.width!==w)c.width=w;if(c.height!==h)c.height=h}
  if(v3dGL)v3dGL.viewport(0,0,w,h);
@@ -943,7 +1081,7 @@ function v3dDraw(b,mode,M,lit,alpha){
 const v3dWrap180=a=>((a%360)+540)%360-180;
 function v3dFrame(dt){
  const gl=v3dGL;if(!gl)return;
- const wrap=$('v3dWrap'),dpr=window.devicePixelRatio||1;
+ const wrap=$('v3dWrap'),dpr=v3dDpr();
  if(Math.round(wrap.clientWidth*dpr)!==$('gl3d').width||Math.round(wrap.clientHeight*dpr)!==$('gl3d').height)v3dResize();
  const W=$('gl3d').width,H=$('gl3d').height;if(W<2||H<2)return;
  const now=performance.now()/1000;
@@ -978,13 +1116,9 @@ function v3dFrame(dt){
  const f=[ctr[0]-eye[0],ctr[1]-eye[1],ctr[2]-eye[2]],fl=Math.hypot(...f);f.forEach((v,i)=>f[i]=v/fl);
  let r=[f[2]*up[1]-f[1]*up[2],f[0]*up[2]-f[2]*up[0],f[1]*up[0]-f[0]*up[1]];const rl=Math.hypot(...r)||1;r=r.map(v=>v/rl);
  const u2=[f[1]*r[2]-f[2]*r[1],f[2]*r[0]-f[0]*r[2],f[0]*r[1]-f[1]*r[0]],th=Math.tan(v3dFov/2);
- gl.clearColor(V3D_HOR[0],V3D_HOR[1],V3D_HOR[2],1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
- gl.disable(gl.DEPTH_TEST);gl.useProgram(v3dProgS);
- gl.uniform3fv(v3dSLoc.uF,f);gl.uniform3fv(v3dSLoc.uR,r);gl.uniform3fv(v3dSLoc.uU,u2);gl.uniform2f(v3dSLoc.uT,th*W/H,th);
- gl.uniform3fv(v3dSLoc.uHor,V3D_HOR);gl.uniform3fv(v3dSLoc.uZen,V3D_ZEN);
- gl.bindBuffer(gl.ARRAY_BUFFER,v3dBuf.sky.buf);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,8,0);gl.drawArrays(gl.TRIANGLES,0,6);
- for(let i=1;i<3;i++)gl.disableVertexAttribArray(i);
- gl.enable(gl.DEPTH_TEST);
+ gl.clearColor(V3D_HOR[0],V3D_HOR[1],V3D_HOR[2],1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT);
+ v3dDrawSky(gl,v3dSkyP,f,r,u2,th,W/H);
+ v3dAnimate(dt,roll,pitch,hdgDeg,spd,armed);
  // scene
  gl.useProgram(v3dProgM);
  gl.uniformMatrix4fv(v3dLoc.uVP,false,VP);gl.uniform3fv(v3dLoc.uEye,eye);gl.uniform3fv(v3dLoc.uFog,V3D_HOR);gl.uniform1f(v3dLoc.uFa,3500);gl.uniform1f(v3dLoc.uFb,16000);
@@ -1000,17 +1134,22 @@ function v3dFrame(dt){
   v3dTexUpdate(gl,v3dTerr,org,lat,lon,now);
   gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(2,2);   // the coarse far mesh sits behind the sharp near one where they overlap
   if(!svt)V3T.L.forEach((L,li)=>{if(!L.has)return;gl.activeTexture(gl.TEXTURE0+li);gl.bindTexture(gl.TEXTURE_2D,L.tex);gl.uniform1f(v3dLoc[MIX[li]],1);gl.uniform4fv(v3dLoc[RECT[li]],L.rect)});
-  v3dDraw(v3dBuf.terrain2,gl.TRIANGLES,ID,1,1);gl.polygonOffset(1,1);
-  v3dDraw(v3dBuf.terrain,gl.TRIANGLES,ID,1,1);
+  // imagery already carries its own light and shade, so the sun adds less to it
+  gl.uniform1f(v3dLoc.uGrain,1);
+  v3dDraw(v3dBuf.terrain2,gl.TRIANGLES,ID,svt?1:.75,1);gl.polygonOffset(1,1);
+  v3dDraw(v3dBuf.terrain,gl.TRIANGLES,ID,svt?1:.75,1);
+  gl.uniform1f(v3dLoc.uGrain,0);
   texOff();gl.activeTexture(gl.TEXTURE0);gl.polygonOffset(0,0);
   if(svt)v3dDraw(v3dBuf.lines,gl.LINES,ID,0,.16);
-  if(py-gh<400){ // a soft shadow on the ground below
-   const S=M4.id();M4.trans(S,S,[px,gh+.35,pz]);M4.rotY(S,S,hdg);M4.scale(S,S,[4.5,1,3.4]);
-   gl.polygonOffset(-4,-4);v3dDraw(v3dBuf.shadow,gl.TRIANGLES,S,0,.28);gl.polygonOffset(0,0)}
+  if(py-gh<400){ // the aircraft's own shadow on the ground below, each pixel darkened only once
+   const g=v3dMeshGround(px,pz),S=M4.mul(new Float32Array(16),v3dShadowMatrix([px,g.y+.3,pz],g.n),A),fade=.42*clamp(1-(py-g.y)/400,0,1);
+   gl.enable(gl.STENCIL_TEST);gl.stencilFunc(gl.NOTEQUAL,1,255);gl.stencilOp(gl.KEEP,gl.KEEP,gl.REPLACE);gl.depthMask(false);gl.polygonOffset(-4,-8);gl.uniform1f(v3dLoc.uDark,1);
+   v3dDraw(v3dBuf.body,gl.TRIANGLES,S,0,fade);
+   for(const s of v3dBuf.surfaces)v3dDraw(s.b,gl.TRIANGLES,S,0,fade);
+   gl.uniform1f(v3dLoc.uDark,0);gl.depthMask(true);gl.disable(gl.STENCIL_TEST);gl.polygonOffset(0,0)}
   gl.disable(gl.POLYGON_OFFSET_FILL);
  }
- if(v3dCam!=='cockpit'){
-  v3dDraw(v3dBuf.plane,gl.TRIANGLES,A,1,1)}
+ if(v3dCam!=='cockpit')v3dDrawAircraft(gl,A,armed,now);
  // overlay
  const hc=$('hud3d');
  if(v3dHudOn)drawGarminHUD(hc);else hc.getContext('2d').clearRect(0,0,hc.width,hc.height);
@@ -1023,6 +1162,38 @@ function v3dFrame(dt){
   const img=!ready||v3dTerr==='svt'?'':(v3dTexHas(0)||v3dTexHas(1))?(V3T.busy?' · loading imagery…':''):V3T.fail&&!V3T.busy?' · no map imagery (needs internet once)':' · loading imagery…';
   const s=`${v3dCam==='cockpit'?'Cockpit':v3dCam==='chase'?'Chase':'Orbit'} · alt ${Math.round(CV.len(py))} ${UN.len()} · ground ${Math.round(CV.len(gh))} ${UN.len()} from home · ${demStatus()}${img}`;
   if(s!==v3dInfoS){v3dInfoS=s;$('v3dInfo').textContent=s}}
+}
+
+// Move the propeller and control surfaces. The surfaces follow how the aircraft is actually rotating (the telemetry carries no
+// servo positions), so they show the direction of each input rather than its exact amount.
+function v3dAnimate(dt,roll,pitch,hdg,spd,armed){
+ const thr=clamp((Z.thr||0)/100,0,1),spin=armed&&thr>.03?14+22*thr:spd>5?5:0;
+ V3A.prop=(V3A.prop+spin*dt)%(Math.PI*2);V3A.thr=armed?thr:0;
+ if(V3A.roll==null||!dt){V3A.roll=roll;V3A.pitch=pitch;V3A.hdg=hdg;return}
+ const rr=v3dWrap180((roll-V3A.roll)/D2R)*D2R/dt,pr=(pitch-V3A.pitch)/dt,yr=v3dWrap180(hdg-V3A.hdg)*D2R/dt,k=1-Math.exp(-dt*6);
+ V3A.roll=roll;V3A.pitch=pitch;V3A.hdg=hdg;
+ V3A.ail+=(clamp(rr*.55,-.4,.4)-V3A.ail)*k;
+ V3A.elev+=(clamp(pr*.8+(1/Math.max(.5,Math.cos(roll))-1)*.2,-.4,.4)-V3A.elev)*k;   // a little up elevator holds a banked turn
+ V3A.rud+=(clamp(yr*.3,-.35,.35)-V3A.rud)*k;
+}
+function v3dDrawAircraft(gl,A,armed,now){
+ const gloss=g=>gl.uniform1f(v3dLoc.uGloss,g),b=v3dBuf;
+ gloss(.42);v3dDraw(b.body,gl.TRIANGLES,A,1,1);
+ for(const s of b.surfaces){ // + = trailing edge down (ailerons, elevators) or right (rudder)
+  const ang=s.kind==='ail'?V3A.ail*s.side:s.kind==='elev'?-V3A.elev:V3A.rud;
+  v3dDraw(s.b,gl.TRIANGLES,v3dAbout(A,s.p,s.d,ang*s.sign),1,1)}
+ gloss(1);v3dDraw(b.glass,gl.TRIANGLES,A,1,1);gloss(0);
+ const fast=V3A.thr>.08;
+ v3dDraw(b.prop,gl.TRIANGLES,v3dAbout(A,[0,0,0],[0,0,1],V3A.prop),1,fast?.45:1);
+ gl.depthMask(false);
+ if(fast)v3dDraw(b.disc,gl.TRIANGLES,A,0,.16);
+ const strobe=armed&&(now%1.2<.07||(now%1.2>.14&&now%1.2<.21));
+ for(const l of b.lamps){
+  const c=l.lit||(l.lit=(()=>{const d=b.lampData.slice();for(let i=0;i<d.length;i+=9)d.set(l.c,i+3);const x={buf:gl.createBuffer(),n:0};v3dUpload(gl,x,d,false);return x})());
+  const at=s=>M4.scale(new Float32Array(16),M4.trans(new Float32Array(16),A,l.p),[s,s,s]);
+  v3dDraw(c,gl.TRIANGLES,at(.055),0,1);v3dDraw(c,gl.TRIANGLES,at(.14),0,.28);
+  if(strobe){v3dDraw(b.lamp,gl.TRIANGLES,at(.1),0,1);v3dDraw(b.lamp,gl.TRIANGLES,at(.45),0,.3)}}
+ gl.depthMask(true);
 }
 
 // ---- The flight display drawn over the 3D scene ----
@@ -1477,7 +1648,8 @@ async function asLoad(){
  const want=Object.keys(AS.layers).filter(k=>AS.layers[k]);if(!want.length){asHold(false);return}
  const tok=++AS.tok;let b=lm.getBounds().pad(.25);busy(1);asHold(false);AS.loading=true; // the hold is taken over by this load's own busy count
  try{
- const ask=async b=>{const q=`layers=${want.join(',')}&w=${b.getWest()}&s=${b.getSouth()}&e=${b.getEast()}&n=${b.getNorth()}`;
+ const ask=async b=>{const turn=360*Math.round(b.getCenter().lng/360),w=Math.max(-180,b.getWest()-turn),e=Math.min(180,b.getEast()-turn); // the map may be panned round the world
+  const q=`layers=${want.join(',')}&w=${w}&s=${Math.max(-90,b.getSouth())}&e=${e}&n=${Math.min(90,b.getNorth())}`;
   try{return await fetch('/airspace?'+q).then(r=>r.json())}catch(e){return{error:'Could not reach the hub'}}};
  let r=await ask(b);
  if(r.layers&&Object.values(r.layers).some(l=>l.skipped)){const v=lm.getBounds();const r2=await ask(v);if(r2.layers&&Object.values(r2.layers).filter(l=>l.skipped).length<Object.values(r.layers).filter(l=>l.skipped).length){r=r2;b=v}} // the margin may be what made it too wide
@@ -1630,7 +1802,7 @@ function renderExtra(){
  const S=[['Max ground speed',g('gs',v=>CV.spd(v).toFixed(0)),UN.spd()],['Max airspeed',g('as',v=>CV.spd(v).toFixed(0)),UN.spd()],['Max altitude',g('alt',v=>CV.len(v).toFixed(0)),UN.len()],
   ['Max climb',g('climb',v=>CV.vs(v).toFixed(imp()?0:1)),UN.vs()],['Total distance',dd[0],dd[1]],['Farthest from start',g('dist',v=>CV.len(v).toFixed(0)),UN.len()],
   ['Flight time',Math.floor(ft/60)+':'+String(Math.floor(ft%60)).padStart(2,'0'),'min:sec'],['Max current',g('cur',v=>v.toFixed(1)),'A'],['Lowest voltage',g('vmin',v=>v.toFixed(1)),'V']];
- if(!editing||!$('stats').innerHTML)setHTML($('stats'),S.map(([k,v,u])=>tileHTML(k,v,u)).join(''));
+ if(!editing||$('stats')._units!==cfg.units)($('stats')._units=cfg.units,setHTML)($('stats'),S.map(([k,v,u])=>tileHTML(k,v,u)).join(''));
 }
 $('cm').onclick=()=>{cells=Math.max(1,(cells||4)-1)};$('cp').onclick=()=>{cells=Math.min(14,(cells||4)+1)};
 // Demo mode runs on the hub: every screen connected to it sees the same simulated flight. The button asks the hub to start or stop it,

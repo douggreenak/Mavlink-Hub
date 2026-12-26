@@ -102,7 +102,7 @@ function createLauncherApi(o) {
       fwRefresh(); if (fw && !fwTimer) { fwTimer = setInterval(fwRefresh, 15000); fwTimer.unref(); }
       res.write(`data: ${JSON.stringify(snapshot(port))}\n\n`);
       if (!timer) { timer = setInterval(push, 1000); timer.unref(); }
-      req.on('close', () => { clients.delete(res); if (!clients.size) { clearInterval(timer); timer = null; } maybeQuit(); });
+      res.on('close', () => { clients.delete(res); if (!clients.size) { clearInterval(timer); timer = null; } maybeQuit(); });
       return true;
     }
     if (url === '/launcher/log' && req.method === 'GET') {

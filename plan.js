@@ -88,13 +88,13 @@ if (typeof document === 'undefined') return;
 // ---- State ----
 const plan = { home: null, wps: [], rth: true };
 const opt = { alt: 100, clear: 30, speed: 18, img: 'sat', drag: 'move' };
+// Which saved plan on the hub this route came from: its name, version stamp, and the route as it was saved.
+const doc = { name: '', id: '', base: 0, snap: '' };
 try { const s = JSON.parse(localStorage.getItem('plan') || '{}'); if (s.plan) Object.assign(plan, s.plan); if (s.opt) Object.assign(opt, s.opt); if (s.doc) Object.assign(doc, s.doc); } catch (e) {}
 // a damaged saved route must not take the whole tab down with it
 if (!Array.isArray(plan.wps) || !plan.wps.every((w) => w && Number.isFinite(w.lat) && Number.isFinite(w.lon) && Number.isFinite(w.alt))) plan.wps = [];
 if (plan.home && !(Number.isFinite(plan.home.lat) && Number.isFinite(plan.home.lon))) plan.home = null;
 const undo = [];
-// Which saved plan on the hub this route came from: its name, version stamp, and the route as it was saved.
-const doc = { name: '', id: '', base: 0, snap: '' };
 let saved = [];             // the hub's list of saved plans
 let sel = -1;               // selected waypoint, -2 = the launch point
 let res = analyse(plan, () => null);
@@ -241,22 +241,25 @@ function initGL() {
   };
   const p = prog(v3dVS, v3dFS, ['aP', 'aC', 'aN']), loc = {};
   for (const n of ['uVP', 'uM', 'uEye', 'uFa', 'uFb', 'uFog', 'uLit', 'uAlpha', 'uTR', 'uTR2', 'uTR3', 'uTex', 'uTex2', 'uTex3', 'uTexMix', 'uTexMix2', 'uTexMix3']) loc[n] = gl.getUniformLocation(p, n);
-  G = { p, loc, buf: { buf: gl.createBuffer(), n: 0 } };
+  for (const n of ['uGrain']) loc[n] = gl.getUniformLocation(p, n);
+  G = { p, loc, sky: v3dSkyProgram(gl, prog), buf: { buf: gl.createBuffer(), n: 0 } };
   TEX.cv = document.createElement('canvas'); TEX.cv.width = TEX.cv.height = 2048; TEX.cx = TEX.cv.getContext('2d');
   TEX.tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, TEX.tex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.generateMipmap(gl.TEXTURE_2D);
+  if (c.dataset.watched) return;   // once: initGL runs again each time the context comes back
+  c.dataset.watched = '1';
   c.addEventListener('webglcontextlost', (e) => e.preventDefault());
-  c.addEventListener('webglcontextrestored', () => { try { initGL(); mesh.key = ''; TEX.key = ''; } catch (e) {} });
+  c.addEventListener('webglcontextrestored', () => { try { mesh.key = ''; TEX.key = ''; initGL(); dirtyAll = true; } catch (e) {} });
 }
 
 function drawScene() {
   const [w, h] = wsize(), dpr = window.devicePixelRatio || 1;
   gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
   gl.clearColor(V3D_HOR[0], V3D_HOR[1], V3D_HOR[2], 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-  gl.enable(gl.DEPTH_TEST);
+  v3dDrawSky(gl, G.sky, basis.f, basis.r, basis.u, Math.tan(FOV / 2), w / h);
   const t = [cam.tx, cam.ty, cam.tz];
   const VW = M4.lookAt(new Float32Array(16), eye, t, [0, 1, 0]), PR = M4.persp(new Float32Array(16), FOV, w / h, Math.max(5, cam.dist / 200), 300000), VP = M4.mul(new Float32Array(16), PR, VW);
   const L = G.loc; gl.useProgram(G.p);
@@ -269,7 +272,7 @@ function drawScene() {
   if (!G.buf.n) return;
   gl.bindBuffer(gl.ARRAY_BUFFER, G.buf.buf);
   for (let i = 0; i < 3; i++) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 36, i * 12); }
-  gl.uniformMatrix4fv(L.uM, false, M4.id()); gl.uniform1f(L.uLit, 1); gl.uniform1f(L.uAlpha, 1);
+  gl.uniformMatrix4fv(L.uM, false, M4.id()); gl.uniform1f(L.uLit, TEX.ok ? 0.75 : 1); gl.uniform1f(L.uAlpha, 1); gl.uniform1f(L.uGrain, 1);
   gl.drawArrays(gl.TRIANGLES, 0, G.buf.n);
 }
 
