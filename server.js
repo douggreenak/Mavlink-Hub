@@ -38,6 +38,8 @@ const WEB_PORT = +process.env.WEB_PORT || 8080;
 const MAX_TILES = (process.env.MAX_TILES || '').trim() === '' ? 500 : Math.max(0, Math.floor(+process.env.MAX_TILES) || 0); // 0 = unlimited
 const DATA_DIR = process.env.DATA_DIR || defaultDataDir();
 const CACHE = path.join(DATA_DIR, 'cache');
+const { createPlanStore } = require('./plan-store.js');
+const plans = createPlanStore(path.join(DATA_DIR, 'plans'));
 
 // Earlier versions kept cache/ and settings.json next to server.js. Move them once, so nothing is lost.
 function migrateOldData(from = __dirname, to = DATA_DIR, log = console.log) {
@@ -399,6 +401,29 @@ function handle(req, res) {
         json(res, settings);
       } catch (e) { res.writeHead(400).end('Bad JSON'); }
     });
+  } else if (url === '/plans' && req.method === 'GET') {
+    const id = new URLSearchParams(qs).get('id');
+    if (id === null) return json(res, { dir: plans.dir, plans: plans.list() });
+    const r = plans.get(id);
+    res.writeHead(r.status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(r.body));
+  } else if ((url === '/plans' || url === '/plans/delete') && req.method === 'POST') {
+    // Same guard as the demo: a page on some other website must not be able to write or delete plans.
+    const origin = req.headers.origin;
+    if (req.headers['x-hub'] !== '1' || (origin && origin !== 'http://' + req.headers.host)) { res.writeHead(403).end('Forbidden'); return; }
+    let body = '', over = false;
+    req.on('data', (c) => {
+      body += c;
+      if (body.length > 50000 && !over) { over = true; res.writeHead(413, { Connection: 'close' }).end('Too large'); req.destroy(); }
+    });
+    req.on('end', () => {
+      if (over) return;
+      let o; try { o = JSON.parse(body); } catch (e) { res.writeHead(400).end('Bad JSON'); return; }
+      const r = url === '/plans' ? plans.save(o) : plans.remove(String(o?.id));
+      if (r.status === 200) broadcast('event: plans\ndata: {}\n\n');
+      res.writeHead(r.status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(r.body));
+    });
+  } else if (url === '/plan.js') {
+    sendStatic(req, res, path.join(__dirname, 'plan.js'), 'text/javascript; charset=utf-8', 'no-cache');
   } else if (url === '/' || url === '/index.html') {
     sendStatic(req, res, path.join(__dirname, 'index.html'), 'text/html; charset=utf-8', 'no-cache');
   } else {

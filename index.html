@@ -5,6 +5,7 @@
 <link rel="stylesheet" href="/vendor/leaflet.css">
 <script async src="/vendor/leaflet.js"></script>
 <script async src="/vendor/qrcode.js"></script>
+<script defer src="/plan.js"></script>
 <style>
 /* Tokens. Names are shared with the script (--p, --op, --tc, --otc, --warn, --owarn, --sh, --sky, --gnd, --mute). */
 :root{--s:#F8F9FA;--sl:#FFFFFF;--sh:#F1F3F4;--ink:#202124;--mute:#5F6368;--out:#DADCE0;--p:#1A73E8;--op:#FFFFFF;--pc:#E8F0FE;--opc:#174EA6;--sc:#E8F0FE;--osc:#174EA6;
@@ -12,7 +13,7 @@
 :root[data-mode=dark]{color-scheme:dark;--s:#202124;--sl:#292A2D;--sh:#35363A;--ink:#E8EAED;--mute:#9AA0A6;--out:#3C4043;--p:#8AB4F8;--op:#202124;--pc:#2D4166;--opc:#D2E3FC;--sc:#2D4166;--osc:#D2E3FC;
  --tc:#1E3A2B;--otc:#81C995;--warn:#44371A;--owarn:#FDD663;--bad:#F28B82;--ok:#81C995;--amber:#FDD663;--gold:#F6C343;--sky:#2A6FB5;--gnd:#4E3218;--shadow:none}
 .leaflet-container{background:var(--sh);font-family:inherit}
-[data-mode=dark] #lf.street .leaflet-tile-pane,[data-mode=dark] #om.street .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.9)}
+[data-mode=dark] #lf.street .leaflet-tile-pane,[data-mode=dark] #om.street .leaflet-tile-pane,[data-mode=dark] #planmap.street .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.9)}
 .leaflet-control-attribution{background:var(--sl)!important;color:var(--mute)!important}
 .leaflet-control-attribution a{color:var(--p)!important}
 .leaflet-bar a{background:var(--sl);color:var(--ink);border-color:var(--out)}
@@ -164,11 +165,34 @@ button.chip.warn{background:var(--warn);color:var(--owarn)}
 .lgd{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12.5px;color:var(--mute);margin-top:4px}
 .lgd span{display:inline-flex;align-items:center;gap:6px}.lgd i{width:14px;height:14px;border-radius:3px;border:2px solid;display:inline-block}
 .leaflet-popup-content{font:400 13px/1.4 Roboto,"Segoe UI",system-ui,sans-serif}
+/* Plan tab */
+.plangrid{display:grid;grid-template-columns:3fr 2fr;gap:12px;margin-bottom:12px}
+#plan3d,#planmap{position:relative;height:calc(100vh - 420px);min-height:400px;border-radius:12px;overflow:hidden;border:1px solid var(--out)}
+#plan3d{background:#090d14;touch-action:none;user-select:none;cursor:crosshair}
+#plangl,#planov{position:absolute;inset:0;width:100%;height:100%;display:block}
+#planmap{z-index:0;cursor:crosshair}
+#plannote{position:absolute;left:10px;bottom:10px;max-width:calc(100% - 20px);padding:5px 11px;border-radius:10px;background:rgba(10,14,20,.75);color:#e9eef5;font-size:12px;pointer-events:none}
+#planprof{display:block;width:100%;height:180px;touch-action:none;cursor:ns-resize}
+.planname{width:200px;max-width:100%;font:inherit;font-size:13px;padding:5px 9px;border-radius:8px;border:1px solid var(--out);background:var(--sl);color:var(--ink)}
+.planin{width:76px;font:inherit;font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--out);background:var(--sl);color:var(--ink)}
+.plantable{overflow-x:auto}.plantable table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.plantable input{width:84px;font:inherit;padding:3px 8px;border-radius:6px;border:1px solid var(--out);background:var(--sl);color:var(--ink)}
+.plantable th{text-align:left;color:var(--mute);font-weight:500;padding:4px 8px}.plantable td{padding:4px 8px;border-top:1px solid var(--out)}
+.plantable tr.sel{background:var(--pc);color:var(--opc)}
+.plantable button{border:1px solid var(--out);background:var(--sl);color:var(--ink);border-radius:6px;min-width:28px;height:28px;margin-left:4px;cursor:pointer}.plantable button:disabled{opacity:.35;cursor:default}
+.pill{padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600}
+.pill.ok,.chip.ok{background:var(--tc);color:var(--otc)}.pill.low,.chip.low{background:var(--warn);color:var(--owarn)}.pill.hit,.chip.hit{background:#c5221f;color:#fff}.pill.unknown,.chip.unknown{background:var(--sh);color:var(--mute)}
+.wpm{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:#1a73e8;color:#fff;font:700 12px Roboto,"Segoe UI",system-ui,sans-serif;border:1.5px solid #10161f}
+.wpm.home{background:#1e8e3e}.wpm.sel{border:3px solid #fff;box-shadow:0 0 0 1.5px #10161f}
+@media(max-width:800px){
+ .plangrid{grid-template-columns:1fr}#plan3d{height:52vh;height:52dvh;min-height:300px}#planmap{height:40vh;height:40dvh;min-height:240px}
+ nav button{padding:8px 2px;font-size:12.5px}
+}
 </style></head><body>
 <header><h1><img src="/assets/icon.png" alt="">Flight telemetry</h1>
 <div id="chips"><span id="link" class="chip">Connecting…</span><span id="arm" class="chip"></span><button id="demo" class="chip" style="cursor:pointer">Demo mode ▾</button><button id="theme" class="chip" style="cursor:pointer">Theme: Auto</button><button id="units" class="chip" style="cursor:pointer">Units: Metric</button><button id="edit" class="chip" style="cursor:pointer">Edit tiles</button><button id="he" class="chip" style="cursor:pointer">Hide empty</button><button id="qrb" class="chip" style="cursor:pointer">Open on phone</button></div>
 <button id="bars" class="bars" aria-label="Connection stats"></button></header>
-<nav id="nav"><button data-v="flight" class="on">Flight</button><button data-v="map">Map</button><button data-v="synth3d">3D Vision</button><button data-v="maps">Offline</button><button data-v="all">All data</button></nav>
+<nav id="nav"><button data-v="flight" class="on">Flight</button><button data-v="map">Map</button><button data-v="synth3d">3D Vision</button><button data-v="plan">Plan</button><button data-v="maps">Offline</button><button data-v="all">All data</button></nav>
 <main>
 <div id="fileWarn" class="card" style="display:none">You opened this file directly, so there is no live data and the map cannot load. Start the hub (double-click <b>MAVLink Hub.bat</b> on Windows, <b>start.command</b> on a Mac, or run <b>node server.js</b>) and open <b>http://localhost:8080</b>. Demo mode still works here.</div>
 <div id="flight" class="view on">
@@ -213,6 +237,41 @@ button.chip.warn{background:var(--warn);color:var(--owarn)}
   <canvas id="gl3d"></canvas>
   <canvas id="hud3d"></canvas>
  </div>
+</div>
+<div id="plan" class="view">
+ <div class="mrow">
+  <label class="small">Plan name <input type="text" class="planname" id="planname" maxlength="60" placeholder="e.g. River loop" autocomplete="off"></label>
+  <button class="chip on" id="plansave">Save to hub</button><span id="planstate" class="mute small"></span>
+  <span style="margin-left:auto"></span>
+  <select id="planlist" class="planname" aria-label="Plans saved on the hub"></select>
+  <button class="chip" id="planopen">Open</button><button class="chip" id="plandel">Delete</button><button class="chip" id="plannew">New</button>
+ </div>
+ <div class="mrow">
+  <span class="chip" id="planverdict">Add a launch point and waypoints</span><span id="plansum" class="mute small"></span>
+  <span style="margin-left:auto"></span>
+  <button class="chip" id="planundo">Undo</button><button class="chip" id="planclear">Clear</button><button class="chip" id="planimp">Import mission</button><button class="chip" id="planexp">Export mission</button>
+  <input type="file" id="planfile" accept=".mission,.xml" hidden>
+ </div>
+ <div class="mrow small">
+  <label>New waypoint height <input type="number" class="planin" id="planalt" step="10"> <span class="planlen"></span></label>
+  <label>Warn closer than <input type="number" class="planin" id="planmin" step="5"> <span class="planlen"></span></label>
+  <label>Cruise speed <input type="number" class="planin" id="planspd"> <span id="planspdu"></span></label>
+  <label class="chip"><input type="checkbox" id="planrth"> Return to launch</label>
+ </div>
+ <div class="mrow">
+  <button class="chip" id="plandrag" title="What dragging a numbered waypoint in the 3D view changes. Hold Shift to do the other.">Drag moves: Position</button>
+  <button class="chip" id="planimg">Imagery: Satellite</button><button class="chip" id="plantop">Top view</button><button class="chip" id="planfit">Fit route</button>
+  <button class="chip" id="planhere" style="display:none">Launch from the aircraft's home</button>
+  <span class="mute small">Click to add. Drag to turn, right-drag or two fingers to slide, scroll or pinch to zoom.</span>
+ </div>
+ <div class="plangrid">
+  <div id="plan3d" tabindex="0" aria-label="3D route view"><canvas id="plangl"></canvas><canvas id="planov"></canvas><div id="plannote" style="display:none"></div></div>
+  <div id="planmap"></div>
+ </div>
+ <div class="card"><h2>Height along the route<span class="mute small">Drag a dot up or down. Dashed line: your minimum clearance.</span></h2><canvas id="planprof"></canvas></div>
+ <div class="card"><h2>Waypoints<span class="mute small">Heights are above the launch point</span></h2>
+  <div class="plantable"><table><thead><tr><th>#</th><th>Height (<span class="planlen"></span>)</th><th>Above ground</th><th>Leg</th><th>Course</th><th>Leg check</th><th></th></tr></thead><tbody id="planrows"></tbody></table></div>
+  <p class="mute small" style="margin:10px 0 0">Planning only: nothing is sent to the aircraft. To fly a route, export it and load the file in INAV Configurator. <span id="plandir"></span> The check covers terrain only, not trees, buildings, wires or airspace.</p></div>
 </div>
 <div id="maps" class="view">
  <div class="mrow"><button class="chip on" data-ml="street">Street</button><button class="chip" data-ml="sat">Satellite</button><button class="chip" data-ml="terrain">Terrain (3D)</button>
@@ -1562,6 +1621,7 @@ function connectStream(){
  es.onmessage=e=>{hubSeen=Date.now();feed(Uint8Array.from(atob(e.data),ch=>ch.charCodeAt(0)))};
  es.addEventListener('ping',()=>{hubSeen=Date.now()});
  es.addEventListener('demo',e=>{try{const o=JSON.parse(e.data);setDemo(!!o.running,o.place)}catch(x){}});
+ es.addEventListener('plans',()=>window.dispatchEvent(new Event('hubplans')));
  es.addEventListener('settings',e=>{try{const o=JSON.parse(e.data);cfg.units=o.units;cfg.hidden=o.hidden;applyCfg();try{localStorage.setItem('cfg',JSON.stringify(cfg))}catch(x){}}catch(x){}});
 }
 connectStream();

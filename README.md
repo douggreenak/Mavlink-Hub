@@ -373,6 +373,24 @@ report arrives, so it neither lags in a tight turn nor jumps at every report.
 Motion is smooth because the icon is dead-reckoned from each position report and corrections are faded in over
 a fraction of a second. INAV's default is only two reports a second over the radio, which is why other tools look jerky.
 
+## Planning a route
+
+The **Plan** tab lays out waypoints on the real terrain, in 3D and on a flat map side by side.
+
+- **Add:** click either view. The first click sets the launch point (H); each one after that adds a waypoint.
+- **Move:** drag a waypoint in either view. For height, drag its dot in the side view, type it in the list, or
+  Shift-drag it in 3D (on a touch screen, switch *Drag moves* to *Height*).
+- **Look around:** drag to turn, right-drag or two fingers to slide, scroll or pinch to zoom.
+- **Check:** each leg turns amber if it passes closer to the ground than your limit (30 m to start with) and red if it
+  runs into it. It checks terrain only, not trees, buildings, wires or airspace.
+- **Save:** name the route and press *Save to hub*. It is stored as a file on the hub computer, in the `plans` folder
+  of the hub's saved data, so every laptop and phone on the hub can open it. *Unsaved changes* shows when the screen
+  differs from the saved copy, and the hub asks before one screen replaces another's newer version.
+- **Export / Import:** INAV `.mission` files that INAV Configurator loads. Nothing is sent to the aircraft.
+
+Heights are above the launch point. The climb to waypoint 1 is drawn as a straight line, and the return leg holds the
+last waypoint's height; what the aircraft really does on the way home follows your INAV return-to-home settings.
+
 ## Airspace
 
 <img src="docs/screenshots/map-airspace-panel.jpg" alt="The Airspace panel with layer checkboxes, a legend, and the data status, above the map">
