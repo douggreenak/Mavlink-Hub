@@ -55,3 +55,16 @@ test('bad plans and other websites are turned away, and names cannot leave the f
   fs.writeFileSync(path.join(DIR, 'plans', '0123456789abcdef.json'), '{half');
   assert.equal((await call('GET', '/plans')).status, 200, 'a damaged file does not break the list');
 });
+
+test('a damaged or hand-made file is left out instead of reaching the planner', () => {
+  const dir = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'plans-bad-'));
+  const put = (id, o) => require('node:fs').writeFileSync(require('node:path').join(dir, id + '.json'), JSON.stringify(o));
+  const good = { name: 'ok', updated: 1, home: null, wps: [{ lat: 1, lon: 2, alt: 3 }] };
+  put('0000000000000001', good);
+  put('0000000000000002', { ...good, wps: [{ lat: 'x', lon: 2, alt: 3 }] });
+  put('0000000000000003', { ...good, home: { lat: 999, lon: 0 } });
+  put('0000000000000004', { ...good, updated: undefined });
+  const store = require('../plan-store.js').createPlanStore(dir);
+  assert.deepEqual(store.list().map((p) => p.id), ['0000000000000001']);
+  assert.equal(store.get('0000000000000002').status, 404);
+});

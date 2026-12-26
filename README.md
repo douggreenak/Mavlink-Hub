@@ -272,6 +272,7 @@ set them as environment variables, which take precedence.
 | `TILE_SAT_URL` | Esri World Imagery | Satellite tile template; note Esri's order is `{z}/{y}/{x}` |
 | `UPDATE_CHECK` | on | `off` stops the hub checking GitHub for new versions |
 | `TILE_TERRAIN_URL` | AWS Terrain Tiles (Terrarium) | Elevation tile template for the 3D Vision tab |
+| `BUILDINGS_URL` | OpenStreetMap Overpass | Where building outlines for the 3D view come from; `off` to disable |
 
 Public tile servers ask for modest use, which is why bulk downloads are limited and
 paced. Point the two URL variables at your own tile source to lift that.
@@ -383,6 +384,13 @@ top of the script in `index.html` with its id, name, `CRC_EXTRA` and fields in w
 The aircraft in *3D Vision* is a generic light aircraft, not a model of yours. The telemetry carries no servo positions, so its
 ailerons, elevator and rudder move from how the aircraft is rotating; they show the direction of each input, not its exact amount.
 The propeller follows the throttle. The sun and clouds are fixed scenery, not the real weather or time of day.
+
+**Scenery** adds buildings and trees around the aircraft. Building outlines come from OpenStreetMap (heights are often
+estimated, since the map rarely records them), and trees are placed where the satellite picture shows dark, rough green, so
+they appear in Satellite mode only. **It is decoration, not obstacle data**: the terrain warning ignores it, and masts,
+wires and many trees are not there. The hub asks OpenStreetMap's Overpass service for one square kilometre at a time and keeps
+it with the maps; the *Offline* tab's download saves it for areas up to about 150 km². Turn the chip off if the view
+stutters on a phone. `BUILDINGS_URL=off` stops the hub asking at all.
 
 ## Predicted path
 

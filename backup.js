@@ -13,7 +13,7 @@ const fsp = fs.promises;
 const BLOCK = 512, MAX_FILE = 64 * 1024 * 1024;
 // Every path a backup may hold. Anything else in an uploaded file is ignored, so nothing can be written outside these.
 const KINDS = [
-  ['maps', /^cache\/tiles\/(street|sat|terrain)\/\d{1,2}\/\d{1,7}\/\d{1,7}$/],
+  ['maps', /^cache\/tiles\/(street|sat|terrain|buildings)\/\d{1,2}\/\d{1,7}\/\d{1,7}$/],
   ['airspace', /^airspace\/cache\/(controlled|special|tfr|uasfm|sites)\/-?\d+_-?\d+(_\d)?\.json$/],
   ['airspace', /^airspace\/(?!\.)[^/\\:*?"<>|\u0000-\u001f]{1,150}\.(geo)?json$/i],
   ['plans', /^plans\/[a-f0-9]{16}\.json$/],

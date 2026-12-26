@@ -42,6 +42,7 @@ const DATA_DIR = process.env.DATA_DIR || defaultDataDir();
 const CACHE = path.join(DATA_DIR, 'cache');
 const { createPlanStore } = require('./plan-store.js');
 const { createBackup } = require('./backup.js');
+const B = require('./buildings.js');
 const plans = createPlanStore(path.join(DATA_DIR, 'plans'));
 
 // Earlier versions kept cache/ and settings.json next to server.js. Move them once, so nothing is lost.
@@ -241,6 +242,14 @@ function ranges(b, z0, z1) {
 const countOf = (rs) => rs.reduce((a, r) => a + Math.max(0, r.x1 - r.x0 + 1) * Math.max(0, r.y1 - r.y0 + 1), 0);
 function* tilesOf(rs) { for (const r of rs) for (let x = r.x0; x <= r.x1; x++) for (let y = r.y0; y <= r.y1; y++) yield [r.z, x, y]; }
 const listOf = (rs) => [...tilesOf(rs)];
+async function missingOf(layer, rs) {
+  const list = listOf(rs); let missing = 0;
+  for (let i = 0; i < list.length; i += 64) {
+    const found = await Promise.all(list.slice(i, i + 64).map(([z, x, y]) => fsp.access(tileFile(layer, z, x, y)).then(() => true, () => false)));
+    missing += found.filter((x) => !x).length;
+  }
+  return missing;
+}
 function parsePlan(qs) {
   const q = new URLSearchParams(qs), l = q.get('layer');
   const num = (k) => (q.get(k) || '').trim() === '' ? NaN : +q.get(k);   // a missing field is an error, not 0
@@ -299,12 +308,16 @@ const EXTRA_MAX = MAX_TILES ? 1000 : 0;   // the most terrain tiles a download m
 // What else a download should save for the same area: elevation (zoom 9-12, for the 3D view) and airspace. `extras=terrain,airspace`.
 function extrasOf(p, qs) {
   const want = new Set((new URLSearchParams(qs).get('extras') || '').split(',').map((x) => x.trim()));
-  return { terrain: want.has('terrain') && p.l !== 'terrain' ? ranges(p.b, 9, 12) : null, airspace: want.has('airspace') && (process.env.AIRSPACE || 'on').toLowerCase() !== 'off' };
+  const blds = want.has('buildings') && buildings.enabled && B.count(p.b) <= BUILDINGS_MAX ? B.tilesFor(p.b) : null;   // too big an area: the rest is still saved
+  return { buildings: blds, terrain: want.has('terrain') && p.l !== 'terrain' ? ranges(p.b, 9, 12) : null, airspace: want.has('airspace') && (process.env.AIRSPACE || 'on').toLowerCase() !== 'off' };
 }
 let job = { done: 0, total: 0, running: false, failed: 0, cancel: false, phase: '' };
 const json = (res, o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+const BUILDINGS_MAX = 150;   // the most building tiles (about 1 km square each) an offline download adds
+const buildings = B.createBuildings({ dir: path.join(CACHE, 'tiles', 'buildings', String(B.ZOOM)), url: process.env.BUILDINGS_URL || 'https://overpass-api.de/api/interpreter',
+  download: (u) => download(u), write: (f, d) => writeAtomic(f, d) });
 const AIRSPACE_DIR = path.join(DATA_DIR, 'airspace');
 const airspace = createAirspace({
   dir: AIRSPACE_DIR,
@@ -373,6 +386,10 @@ function route(req, res) {
     res.write(demoEvent());
     viewers.add(res);
     res.on('close', () => viewers.delete(res));
+  } else if ((m = url.match(/^\/tiles\/buildings\/14\/(\d{1,5})\/(\d{1,5})$/))) {
+    if (+m[1] >= 2 ** B.ZOOM || +m[2] >= 2 ** B.ZOOM) return res.writeHead(404).end();
+    buildings.get(+m[1], +m[2]).then((f) => sendFile(res, f, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=86400' }),
+      () => res.writeHead(buildings.enabled ? 503 : 404).end());
   } else if ((m = url.match(/^\/tiles\/(street|sat|terrain)\/(\d+)\/(\d+)\/(\d+)$/))) {
     if (+m[2] > TILE_MAX_ZOOM) return res.writeHead(404).end();
     serveTile(m[1], m[2], m[3], m[4], res);
@@ -395,12 +412,14 @@ function route(req, res) {
   } else if (url === '/precache/plan') {
     const p = parsePlan(qs);
     if (p.error) return json(res, { error: p.error });
-    const total = countOf(p.rs);
-    const missing = total <= 5000 ? listOf(p.rs).filter(([z, x, y]) => !fs.existsSync(tileFile(p.l, z, x, y))).length : null;
-    const out = { total, missing, limit: MAX_TILES }, ex = extrasOf(p, qs);
-    if (ex.terrain) out.terrain = { total: countOf(ex.terrain), missing: countOf(ex.terrain) <= 5000 ? listOf(ex.terrain).filter(([z, x, y]) => !fs.existsSync(tileFile('terrain', z, x, y))).length : null, limit: EXTRA_MAX };
-    if (ex.airspace) out.airspace = airspace.plan(p.b);
-    json(res, out);
+    const total = countOf(p.rs), ex = extrasOf(p, qs);
+    (async () => {
+      const out = { total, missing: total <= 5000 ? await missingOf(p.l, p.rs) : null, limit: MAX_TILES };
+      if (ex.terrain) out.terrain = { total: countOf(ex.terrain), missing: countOf(ex.terrain) <= 5000 ? await missingOf('terrain', ex.terrain) : null, limit: EXTRA_MAX };
+      if (ex.airspace) out.airspace = airspace.plan(p.b);
+      if (ex.buildings) out.buildings = { total: ex.buildings.length, missing: ex.buildings.filter(([x, y]) => !buildings.has(x, y)).length };
+      json(res, out);
+    })().catch(() => json(res, { error: 'Could not read the saved tiles' }));
   } else if (url === '/precache') {
     const p = parsePlan(qs);
     if (p.error) return json(res, { error: p.error });
@@ -411,7 +430,7 @@ function route(req, res) {
     const ex = extrasOf(p, qs), tcount = ex.terrain ? countOf(ex.terrain) : 0, apl = ex.airspace ? airspace.plan(p.b) : null;
     if (EXTRA_MAX && tcount > EXTRA_MAX) return json(res, { error: `The terrain for that area is ${tcount} tiles; the limit is ${EXTRA_MAX}. Shrink the area.` });
     if (apl && apl.tooBig) return json(res, { error: 'That area is too big to save its airspace too. Shrink the area.' });
-    job = { done: 0, total: total + tcount + (apl ? apl.missing : 0), running: true, failed: 0, cancel: false, phase: 'Map tiles' };
+    job = { done: 0, total: total + tcount + (apl ? apl.missing : 0) + (ex.buildings ? ex.buildings.length : 0), running: true, failed: 0, cancel: false, phase: 'Map tiles' };
     (async () => {
       const run = async (layer, items, phase) => {
         job.phase = phase;
@@ -426,6 +445,14 @@ function route(req, res) {
       try {
         await run(p.l, tilesOf(p.rs), p.l === 'terrain' ? 'Terrain' : 'Map tiles');
         if (tcount) await run('terrain', tilesOf(ex.terrain), 'Terrain');
+        if (ex.buildings && !job.cancel) {
+          job.phase = 'Buildings';
+          for (const [x, y] of ex.buildings) {
+            if (job.cancel) break;
+            try { await buildings.get(x, y); } catch (e) { job.failed++; }
+            job.done++;
+          }
+        }
         if (apl && !job.cancel) {
           job.phase = 'Airspace';
           const r = await airspace.prefetch(p.b, { step: (ok) => { job.done++; if (!ok) job.failed++; }, cancelled: () => job.cancel });

@@ -154,7 +154,8 @@ function createAirspace({ dir, fetchJSON, now = Date.now, faaBase = FAA, tfrBase
   }
   // One source in one cell: fresh cache, else fetch (and save), else stale cache, else an error.
   async function getSourceCell(layer, i, c) {
-    const def = LAYERS[layer], f = cacheFile(layer, c, i), cached = readCache(f), t = now();
+    const def = LAYERS[layer], f = cacheFile(layer, c, i), saved = readCache(f), t = now();
+    const cached = saved && Array.isArray(saved.features) && saved.features.every((x) => x?.properties?.bb) ? saved : null;   // a damaged file is fetched again
     if (cached && t - cached.fetched < def.ttl) return { features: cached.features, fetched: cached.fetched };
     const k = f; if (inflight.has(k)) return inflight.get(k);
     const p = (async () => {

@@ -229,6 +229,7 @@ button.chip.warn{background:var(--warn);color:var(--owarn)}
   <button class="chip on" id="v3dCam" style="cursor:pointer">View: Chase</button>
   <button class="chip" id="v3dTerr" style="cursor:pointer">Terrain: Satellite</button>
   <button class="chip" id="v3dHud" style="cursor:pointer">HUD: On</button>
+  <button class="chip" id="v3dScn" style="cursor:pointer" title="Buildings and trees. Turn off if the view stutters on this device.">Scenery: On</button>
   <button class="chip" id="v3dReset" style="cursor:pointer">Center view</button>
   <span id="v3dInfo" class="mute small" style="margin-left:auto"></span>
  </div>
@@ -285,7 +286,7 @@ button.chip.warn{background:var(--warn);color:var(--owarn)}
   </ol>
   <div class="opts" id="omopts"></div>
   <details class="small"><summary>Custom detail levels</summary><div class="mrow" style="margin-top:8px"><label>From <select id="omz0"></select></label><label>to <select id="omz1"></select></label><span id="omcust" class="mute"></span></div></details>
-  <div class="mrow" style="margin-top:14px"><label class="chip"><input type="checkbox" id="omextra" checked> Also save terrain (for the 3D view) and airspace for this area</label></div>
+  <div class="mrow" style="margin-top:14px"><label class="chip"><input type="checkbox" id="omextra" checked> Also save terrain and buildings (for the 3D view) and airspace for this area</label></div>
   <div class="mrow" style="margin-top:10px"><button class="chip on big" id="omgo">Download</button><button class="chip" id="omstop" style="display:none">Stop</button><button class="chip" id="omdel" style="display:none">Delete saved tiles in this frame</button><span id="omst" class="mute"></span></div>
   <div class="bar" id="ompbw" style="display:none"><i id="ompb" style="width:0"></i></div>
   <p class="mute small" id="omfoot">Each download is capped on this hub. Tiles you look at on the Map tab are kept automatically.</p></div>
@@ -928,7 +929,7 @@ function v3dTexUpdate(gl,mode,org,lat,lon,now){
   L.cx.clearRect(0,0,2048,2048);let ok=0;
   for(const[x,y]of L.need){const e=V3T.imgs.get(layer+'/'+L.z+'/'+x+'/'+y);if(e&&e.s==='ok'){L.cx.drawImage(e.img,(x-L.tx0)*256,(y-L.ty0)*256);ok++}}
   if(ok){
-   gl.bindTexture(gl.TEXTURE_2D,L.tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,L.cv);gl.generateMipmap(gl.TEXTURE_2D);
+   L.drawn=ok;gl.bindTexture(gl.TEXTURE_2D,L.tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,L.cv);gl.generateMipmap(gl.TEXTURE_2D);
    const kx=111320*Math.cos(org.lat*D2R),x0=(v3dTileLon(L.z,L.tx0)-org.lon)*kx,x1=(v3dTileLon(L.z,L.tx0+8)-org.lon)*kx,zt=(v3dTileLat(L.z,L.ty0)-org.lat)*111320,zb=(v3dTileLat(L.z,L.ty0+8)-org.lat)*111320;
    L.rect=[x0,zt,x1-x0,zt-zb];L.has=true}});
 }
@@ -954,7 +955,7 @@ precision mediump float;
 #endif
 `;
 // uGloss: how shiny (the aircraft). uGrain: fine ground texture up close (the terrain). uDark: draw as shadow.
-const v3dFS=v3dPrec+`varying vec3 vC,vN,vV,vW;varying float vF;varying vec2 vT,vT2,vT3;uniform vec3 uFog;uniform float uLit,uAlpha,uGloss,uGrain,uDark,uTexMix,uTexMix2,uTexMix3;uniform sampler2D uTex,uTex2,uTex3;
+const v3dFS=v3dPrec+`varying vec3 vC,vN,vV,vW;varying float vF;varying vec2 vT,vT2,vT3;uniform vec3 uFog;uniform float uLit,uAlpha,uGloss,uGrain,uDark,uWin,uTexMix,uTexMix2,uTexMix3;uniform sampler2D uTex,uTex2,uTex3;
 const vec3 SUN=${v3dVec(V3D_SUN)},ZEN=${v3dVec(V3D_ZEN)};
 float edge(vec2 t){return smoothstep(0.,.05,min(min(t.x,1.-t.x),min(t.y,1.-t.y)));}
 float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
@@ -965,6 +966,10 @@ void main(){
  if(uTexMix2>0.){vec4 t=texture2D(uTex2,vT2);base=mix(base,t.rgb,uTexMix2*edge(vT2)*t.a);}
  if(uTexMix3>0.){vec4 t=texture2D(uTex3,vT3);base=mix(base,t.rgb,uTexMix3*edge(vT3)*t.a);}
  if(uGrain>0.){float near=1.-smoothstep(80.,700.,length(vV));if(near>0.)base*=1.+uGrain*near*(noise(vW.xz*.23)*.6+noise(vW.xz*1.1)*.4-.5)*.28;}
+ if(uWin>0.&&abs(n.y)<.4){ // rows of windows on building walls, fading out before they would shimmer
+  float far=1.-smoothstep(200.,650.,length(vV)),u=dot(vW.xz,vec2(n.z,-n.x));
+  float w=step(.38,fract(vW.y/3.))*step(fract(vW.y/3.),.82)*step(.3,fract(u/2.7))*step(fract(u/2.7),.78);
+  base=mix(base,vec3(.14,.19,.27),w*far*.8*uWin+(1.-far)*.12*uWin);}
  // blue light from the sky above, warm light bounced off the ground below, and the sun itself
  vec3 light=mix(vec3(.50,.45,.40),vec3(.68,.74,.86),n.y*.5+.5)*.80+vec3(1.,.94,.82)*max(dot(n,SUN),0.)*.60;
  vec3 c=mix(base,base*light,uLit);
@@ -1016,6 +1021,8 @@ function v3dInit(){
  $('v3dTerr').onclick=()=>{const i=(V3D_TERRS.findIndex(c=>c[0]===v3dTerr)+1)%V3D_TERRS.length;v3dTerr=V3D_TERRS[i][0];chip('v3dTerr','Terrain: '+V3D_TERRS[i][1],true)};
  $('v3dHud').onclick=()=>{v3dHudOn=!v3dHudOn;chip('v3dHud','HUD: '+(v3dHudOn?'On':'Off'),v3dHudOn)};
  $('v3dReset').onclick=v3dResetCam;
+ $('v3dScn').onclick=()=>{v3dScnOn=!v3dScnOn;try{localStorage.setItem('v3dScenery',v3dScnOn?'on':'off')}catch(e){}chip('v3dScn','Scenery: '+(v3dScnOn?'On':'Off'),v3dScnOn)};
+ chip('v3dScn','Scenery: '+(v3dScnOn?'On':'Off'),v3dScnOn);
  chip('v3dTerr','Terrain: Satellite',true);chip('v3dHud','HUD: On',true);
  // drag to orbit / look around, wheel or pinch to zoom
  const wrap=$('v3dWrap'),zoom=f=>{v3dDist=clamp(v3dDist*f,6,160)};
@@ -1030,7 +1037,7 @@ function v3dInit(){
  wrap.addEventListener('touchend',()=>{v3dDrag=null;v3dPinch=0},{passive:true});
  // A phone coming back from the background, or a graphics driver restart, throws the 3D context away. Ask for it back and rebuild.
  $('gl3d').addEventListener('webglcontextlost',e=>{e.preventDefault();v3dGL=null});
- $('gl3d').addEventListener('webglcontextrestored',()=>{for(const L of V3T.L){L.layer=null;L.has=false}v3dTerrKey=v3dTerrKey2='';v3dSetupGL()});
+ $('gl3d').addEventListener('webglcontextrestored',()=>{for(const L of V3T.L){L.layer=null;L.has=false}v3dTerrKey=v3dTerrKey2=V3S.key='';V3S.job=null;v3dSetupGL()});
  v3dSetupGL();
 }
 function v3dSetupGL(){
@@ -1046,11 +1053,11 @@ function v3dSetupGL(){
    attrs.forEach((a,i)=>gl.bindAttribLocation(p,i,a));gl.linkProgram(p);
    if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));return p};
   const locs=(p,names)=>{const o={};for(const n of names)o[n]=gl.getUniformLocation(p,n);return o};
-  v3dProgM=prog(v3dVS,v3dFS,['aP','aC','aN']);v3dLoc=locs(v3dProgM,['uVP','uM','uEye','uFa','uFb','uFog','uLit','uAlpha','uGloss','uGrain','uDark','uTR','uTR2','uTR3','uTex','uTex2','uTex3','uTexMix','uTexMix2','uTexMix3']);
+  v3dProgM=prog(v3dVS,v3dFS,['aP','aC','aN']);v3dLoc=locs(v3dProgM,['uVP','uM','uEye','uFa','uFb','uFog','uLit','uAlpha','uGloss','uGrain','uDark','uWin','uTR','uTR2','uTR3','uTex','uTex2','uTex3','uTexMix','uTexMix2','uTexMix3']);
   v3dSkyP=v3dSkyProgram(gl,prog);
   const buf=(arr,dyn)=>{const b={buf:gl.createBuffer(),n:0};if(arr)v3dUpload(gl,b,arr,dyn);return b};
   const air=v3dBuildAircraft();
-  v3dBuf={terrain:buf(null),terrain2:buf(null),lines:buf(null),body:buf(air.body),glass:buf(air.glass),prop:buf(air.prop),disc:buf(air.disc),lamp:buf(air.lamp),lampData:air.lamp,lamps:air.lamps,surfaces:air.surfaces.map(s=>({...s,b:buf(s.m)}))};
+  v3dBuf={terrain:buf(null),terrain2:buf(null),lines:buf(null),walls:buf(null),roofs:buf(null),trees:buf(null),shade:buf(null),body:buf(air.body),glass:buf(air.glass),prop:buf(air.prop),disc:buf(air.disc),lamp:buf(air.lamp),lampData:air.lamp,lamps:air.lamps,surfaces:air.surfaces.map(s=>({...s,b:buf(s.m)}))};
   // textures: a 1x1 stand-in (a sampler must always have something bound) and the map imagery
   V3T.dummy=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,V3T.dummy);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([128,128,128,0]));
   for(const L of V3T.L){
@@ -1141,6 +1148,7 @@ function v3dFrame(dt){
   gl.uniform1f(v3dLoc.uGrain,0);
   texOff();gl.activeTexture(gl.TEXTURE0);gl.polygonOffset(0,0);
   if(svt)v3dDraw(v3dBuf.lines,gl.LINES,ID,0,.16);
+  if(v3dScnOn){gl.disable(gl.POLYGON_OFFSET_FILL);v3sUpdate(gl,org,lat,lon,px,pz,v3dTerr);v3sDraw(gl,ID);gl.enable(gl.POLYGON_OFFSET_FILL)}
   if(py-gh<400){ // the aircraft's own shadow on the ground below, each pixel darkened only once
    const g=v3dMeshGround(px,pz),S=M4.mul(new Float32Array(16),v3dShadowMatrix([px,g.y+.3,pz],g.n),A),fade=.42*clamp(1-(py-g.y)/400,0,1);
    gl.enable(gl.STENCIL_TEST);gl.stencilFunc(gl.NOTEQUAL,1,255);gl.stencilOp(gl.KEEP,gl.KEEP,gl.REPLACE);gl.depthMask(false);gl.polygonOffset(-4,-8);gl.uniform1f(v3dLoc.uDark,1);
@@ -1160,7 +1168,7 @@ function v3dFrame(dt){
  if(ls!==v3dLoadS){v3dLoadS=ls;const el=$('v3dLoad');el.style.display=ls?'flex':'none';$('v3dSpin').style.display=ls[0]==='s'?'':'none';$('v3dLoadTxt').textContent=ls.slice(2)}
  if(now-v3dInfoT>.3){v3dInfoT=now;
   const img=!ready||v3dTerr==='svt'?'':(v3dTexHas(0)||v3dTexHas(1))?(V3T.busy?' · loading imagery…':''):V3T.fail&&!V3T.busy?' · no map imagery (needs internet once)':' · loading imagery…';
-  const s=`${v3dCam==='cockpit'?'Cockpit':v3dCam==='chase'?'Chase':'Orbit'} · alt ${Math.round(CV.len(py))} ${UN.len()} · ground ${Math.round(CV.len(gh))} ${UN.len()} from home · ${demStatus()}${img}`;
+  const s=`${v3dCam==='cockpit'?'Cockpit':v3dCam==='chase'?'Chase':'Orbit'} · alt ${Math.round(CV.len(py))} ${UN.len()} · ground ${Math.round(CV.len(gh))} ${UN.len()} from home · ${demStatus()}${img}${v3dScnOn&&V3S.count.b?' · buildings © OpenStreetMap':''}`;
   if(s!==v3dInfoS){v3dInfoS=s;$('v3dInfo').textContent=s}}
 }
 
@@ -1194,6 +1202,146 @@ function v3dDrawAircraft(gl,A,armed,now){
   v3dDraw(c,gl.TRIANGLES,at(.055),0,1);v3dDraw(c,gl.TRIANGLES,at(.14),0,.28);
   if(strobe){v3dDraw(b.lamp,gl.TRIANGLES,at(.1),0,1);v3dDraw(b.lamp,gl.TRIANGLES,at(.45),0,.3)}}
  gl.depthMask(true);
+}
+
+// ---- Scenery: buildings (OpenStreetMap footprints, through the hub) and trees (where the satellite picture shows dark, rough green).
+// It is decoration only: heights are often guesses and the trees are inferred, so it is not obstacle data and no warning uses it.
+let v3dScnOn=true;try{v3dScnOn=localStorage.getItem('v3dScenery')!=='off'}catch(e){}
+const V3S={tiles:new Map(),busy:0,ver:0,key:'',job:null,last:0,cv:null,cx:null,count:{b:0,t:0}};
+const V3S_BLD=1500,V3S_TREE=1000,V3S_MAXTREE=3500;
+function v3sTiles(lat,lon){ // the building tiles around the aircraft, nearest first; returns those that have arrived
+ const[x,y]=demTileOf(14,lat,lon),out=[],now=performance.now(),want=[];
+ for(let j=-2;j<=2;j++)for(let i=-2;i<=2;i++)want.push([x+i,y+j,Math.hypot(i,j)]);
+ want.sort((a,b)=>a[2]-b[2]);
+ for(const[tx,ty]of want){
+  const k=tx+'/'+ty;let t=V3S.tiles.get(k);
+  if(t&&t.s==='fail'&&now-t.at>65000)t=null;
+  if(!t){if(V3S.busy>=3)continue;t={s:'load',b:null,at:0};V3S.tiles.set(k,t);V3S.busy++;
+   fetch('/tiles/buildings/14/'+k).then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json()})
+    .then(b=>{t.b=b;t.s='ok';V3S.ver++},()=>{t.s='fail';t.at=performance.now()}).then(()=>{V3S.busy--})}
+  if(t.s==='ok')out.push(t.b)}
+ if(V3S.tiles.size>200)for(const k of[...V3S.tiles.keys()].slice(0,80))if(V3S.tiles.get(k).s!=='load')V3S.tiles.delete(k);
+ return out;
+}
+// Triangles of a simple polygon (no holes) by clipping ears. pts = [[x,z],...]; returns index triples.
+function v3sEars(pts){
+ const cross=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]),area=pts.reduce((s,p,i)=>{const q=pts[(i+1)%pts.length];return s+p[0]*q[1]-q[0]*p[1]},0),sign=area<0?-1:1;
+ const idx=pts.map((_,i)=>i),out=[];
+ let guard=pts.length*pts.length;
+ while(idx.length>3&&guard-->0){
+  let cut=false;
+  for(let k=0;k<idx.length&&!cut;k++){
+   const a=idx[(k+idx.length-1)%idx.length],b=idx[k],c=idx[(k+1)%idx.length];
+   if(cross(pts[a],pts[b],pts[c])*sign<=0)continue;
+   if(idx.some(i=>i!==a&&i!==b&&i!==c&&cross(pts[a],pts[b],pts[i])*sign>=0&&cross(pts[b],pts[c],pts[i])*sign>=0&&cross(pts[c],pts[a],pts[i])*sign>=0))continue;
+   out.push([a,b,c]);idx.splice(k,1);cut=true}
+  if(!cut)break} // a self-crossing outline: keep what was found
+ if(idx.length===3)out.push([idx[0],idx[1],idx[2]]);
+ return out;
+}
+// The outline of a set of points (for a building's shadow): Andrew's monotone chain.
+function v3sHull(p){
+ p=p.slice().sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+ const cross=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]),half=list=>{const h=[];for(const q of list){while(h.length>1&&cross(h[h.length-2],h[h.length-1],q)<=0)h.pop();h.push(q)}h.pop();return h};
+ return half(p).concat(half(p.slice().reverse()));
+}
+const v3sHash=(a,b)=>{const s=Math.sin(a*12.9898+b*78.233)*43758.5453;return s-Math.floor(s)};
+const v3sPush=(out,p,c,n)=>out.push(p[0],p[1],p[2],c[0],c[1],c[2],n[0],n[1],n[2]);
+function v3sNormal(p,q,r,up){const u=[q[0]-p[0],q[1]-p[1],q[2]-p[2]],v=[r[0]-p[0],r[1]-p[1],r[2]-p[2]];let n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];const l=Math.hypot(...n)||1;n=n.map(x=>x/l);return up&&n[1]<0?n.map(x=>-x):n}
+const v3sTri=(out,p,q,r,c,n)=>{for(const v of[p,q,r])v3sPush(out,v,c,n)};
+const V3S_WALLS=[[.78,.76,.71],[.68,.63,.56],[.56,.58,.62],[.72,.55,.45],[.86,.86,.84],[.50,.44,.38]];
+// One building: walls, then a pitched roof on a small four-cornered house or a flat one otherwise, and its shadow.
+// ring = [[x,z],...]; base = ground height; ground(x,z) = terrain height under a shadow vertex.
+function v3sBuilding(walls,roofs,shade,ring,base,h,roofCol,seed,ground){
+ const n=ring.length,area=ring.reduce((s,p,i)=>{const q=ring[(i+1)%n];return s+p[0]*q[1]-q[0]*p[1]},0),out=area<0?-1:1;
+ const wall=V3S_WALLS[Math.floor(seed*V3S_WALLS.length)],roof=roofCol||[.36,.33,.32],top=base+h;
+ const pitched=n===4&&Math.abs(area)/2<260&&h<9,eave=pitched?base+h*.68:top,at=(p,y)=>[p[0],y,p[1]];
+ for(let i=0;i<n;i++){
+  const a=ring[i],b=ring[(i+1)%n],dx=b[0]-a[0],dz=b[1]-a[1],l=Math.hypot(dx,dz)||1,nr=[dz/l*out,0,-dx/l*out];
+  v3sTri(walls,at(a,base),at(b,base),at(b,eave),wall,nr);v3sTri(walls,at(a,base),at(b,eave),at(a,eave),wall,nr)}
+ if(pitched){
+  const len=(i)=>Math.hypot(ring[(i+1)%4][0]-ring[i][0],ring[(i+1)%4][1]-ring[i][1]),s=len(0)+len(2)>len(1)+len(3)?0:1,q=[0,1,2,3].map(i=>ring[(i+s)%4]);
+  const mid=(a,b)=>[(a[0]+b[0])/2,(a[1]+b[1])/2],m1=at(mid(q[1],q[2]),top),m3=at(mid(q[3],q[0]),top),E=q.map(p=>at(p,eave));
+  for(const[a,b,c,d]of[[E[0],E[1],m1,m3],[E[2],E[3],m3,m1]]){const nr=v3sNormal(a,b,c,true);v3sTri(roofs,a,b,c,roof,nr);v3sTri(roofs,a,c,d,roof,nr)}
+  for(const[a,b,m]of[[E[1],E[2],m1],[E[3],E[0],m3]]){const dx=b[0]-a[0],dz=b[2]-a[2],l=Math.hypot(dx,dz)||1;v3sTri(walls,a,b,m,wall,[dz/l*out,0,-dx/l*out])}
+ }else for(const[a,b,c]of v3sEars(ring))v3sTri(roofs,at(ring[a],top),at(ring[b],top),at(ring[c],top),roof,[0,1,0]);
+ const sx=-V3D_SUN[0]/V3D_SUN[1]*h,sz=-V3D_SUN[2]/V3D_SUN[1]*h,hull=v3sHull(ring.concat(ring.map(p=>[p[0]+sx,p[1]+sz]))),lay=p=>[p[0],ground(p[0],p[1])+.25,p[1]];
+ for(let i=1;i+1<hull.length;i++)v3sTri(shade,lay(hull[0]),lay(hull[i]),lay(hull[i+1]),[0,0,0],[0,1,0]);
+}
+// A spruce: two stacked cones on a short trunk, with a soft shadow. col = the colour of the ground picture there.
+function v3sTree(out,shade,x,y,z,h,col,ground){
+ const r=h*.22,S=6,green=[col[0]*.55+.02,col[1]*.72+.05,col[2]*.5+.03];
+ for(const[y0,y1,rad,k]of[[.14,.72,1,.85],[.46,1,.72,1.1]])for(let i=0;i<S;i++){
+  const a=i*2*Math.PI/S,b=(i+1)*2*Math.PI/S,pa=[x+Math.cos(a)*r*rad,y+h*y0,z+Math.sin(a)*r*rad],pb=[x+Math.cos(b)*r*rad,y+h*y0,z+Math.sin(b)*r*rad],c=green.map(v=>v*k);
+  v3sPush(out,pa,c,[Math.cos(a)*.87,.5,Math.sin(a)*.87]);v3sPush(out,pb,c,[Math.cos(b)*.87,.5,Math.sin(b)*.87]);v3sPush(out,[x,y+h*y1,z],c.map(v=>v*1.2),[Math.cos((a+b)/2)*.6,.8,Math.sin((a+b)/2)*.6])}
+ const cx=x-V3D_SUN[0]/V3D_SUN[1]*h*.45,cz=z-V3D_SUN[2]/V3D_SUN[1]*h*.45,lay=(px,pz)=>[px,ground(px,pz)+.2,pz];
+ for(let i=0;i<S;i++){const a=i*2*Math.PI/S,b=(i+1)*2*Math.PI/S;v3sTri(shade,lay(cx,cz),lay(cx+Math.cos(a)*r*1.25,cz+Math.sin(a)*r*1.25),lay(cx+Math.cos(b)*r*1.25,cz+Math.sin(b)*r*1.25),[0,0,0],[0,1,0])}
+}
+// Is this pixel tree canopy? Dark, green-leaning, and rougher than a lawn or a painted roof.
+function v3sCanopy(d,w,i){
+ const r=d[i],g=d[i+1],b=d[i+2],l=(r+g+b)/3;
+ if(d[i+3]<200||l<18||l>92||g<r*1.02||g<b*.98)return false;
+ const lum=j=>(d[j]+d[j+1]+d[j+2])/3;
+ return Math.abs(lum(i-4)-lum(i+4))+Math.abs(lum(i-w*4)-lum(i+w*4))>7;
+}
+// The same ground as v3dMeshGround, but remembering each mesh corner: thousands of shadow points share them.
+function v3sGround(){
+ const C=V3D_C,seen=new Map(),at=(i,j)=>{const k=i*100003+j;let h=seen.get(k);if(h===undefined){h=v3dElev(i*C,j*C);seen.set(k,h)}return h};
+ return(x,z)=>{const i=Math.floor(x/C),j=Math.floor(z/C),fx=x/C-i,fz=z/C-j,a=at(i,j),d=at(i+1,j+1);
+  if(fz>fx){const c=at(i,j+1);return a+(d-c)*fx+(c-a)*fz}
+  const b=at(i+1,j);return a+(b-a)*fx+(d-b)*fz};
+}
+// Rebuild the meshes when the aircraft has moved a way, or more data has arrived (at most once a second). Thousands of buildings
+// and trees take a while, so the work is done a few milliseconds a frame and swapped in when it is all ready: no stutter.
+function v3sUpdate(gl,org,lat,lon,px,pz,mode){
+ if(V3S.job){const t0=performance.now();do{if(V3S.job.next().done){V3S.job=null;break}}while(performance.now()-t0<6);return}
+ const L=V3T.L[2],sat=mode==='sat'&&L.has,now=performance.now();
+ const lists=v3sTiles(lat,lon);
+ const key=[org.lat,org.lon,Math.round(px/250),Math.round(pz/250),DEM.ver,V3S.ver,mode,sat?L.tx0+'/'+L.ty0+'/'+L.drawn:''].join('|');
+ if(key===V3S.key||now-V3S.last<1000)return;
+ V3S.key=key;V3S.last=now;V3S.job=v3sBuild(gl,org,px,pz,L,sat,lists);
+}
+function* v3sBuild(gl,org,px,pz,L,sat,lists){
+ const kx=111320*Math.cos(org.lat*D2R),kz=111320,ground=v3sGround();
+ // the ground picture at about 4 m a pixel, for roof colours and for finding trees
+ let data=null;const W=512;
+ if(sat){
+  if(!V3S.cv){V3S.cv=document.createElement('canvas');V3S.cv.width=V3S.cv.height=W;V3S.cx=V3S.cv.getContext('2d',{willReadFrequently:true})}
+  V3S.cx.clearRect(0,0,W,W); // from the tile images themselves: reading the big texture canvas back would wait for the graphics card
+  for(const[x,y]of L.need){const e=V3T.imgs.get(L.layer+'/'+L.z+'/'+x+'/'+y);if(e&&e.s==='ok')V3S.cx.drawImage(e.img,(x-L.tx0)*W/8,(y-L.ty0)*W/8,W/8,W/8)}
+  data=V3S.cx.getImageData(0,0,W,W).data}
+ const[rx,rz,rw,rh]=L.rect.slice(),pixel=(x,z)=>{if(!data)return null;const u=Math.floor((x-rx)/rw*W),v=Math.floor((rz-z)/rh*W);return u>0&&v>0&&u<W-1&&v<W-1?(v*W+u)*4:null};
+ const walls=[],roofs=[],trees=[],shade=[],taken=new Set(),cell=(x,z)=>Math.floor(x/12)+','+Math.floor(z/12);
+ let nb=0,nt=0;
+ for(const list of lists)for(const rec of list){
+  const ring=[];for(let i=1;i+1<rec.length;i+=2)ring.push([(rec[i]-org.lon)*kx,(rec[i+1]-org.lat)*kz]);
+  const cx=ring.reduce((s,p)=>s+p[0],0)/ring.length,cz=ring.reduce((s,p)=>s+p[1],0)/ring.length;
+  if(ring.length<3||Math.hypot(cx-px,cz-pz)>V3S_BLD||nb>=2500)continue;
+  const i=pixel(cx,cz),roof=i!=null&&data[i+3]>200?[data[i]/255,data[i+1]/255,data[i+2]/255]:null,base=Math.min(...ring.map(p=>ground(p[0],p[1])));
+  v3sBuilding(walls,roofs,shade,ring,base,rec[0],roof,v3sHash(rec[1],rec[2]),ground);if(++nb%40===0)yield;
+  const xs=ring.map(p=>p[0]),zs=ring.map(p=>p[1]);
+  for(let x=Math.min(...xs)-6;x<=Math.max(...xs)+12;x+=12)for(let z=Math.min(...zs)-6;z<=Math.max(...zs)+12;z+=12)taken.add(cell(x,z))}
+ if(data){ // trees on a fixed grid in the world, so they stay put as the meshes are rebuilt; nearest rings first
+  const G=11,gx=Math.round(px/G),gz=Math.round(pz/G),R=Math.floor(V3S_TREE/G);
+  for(let ring=0;ring<=R&&nt<V3S_MAXTREE;ring++)for(let e=-ring;e<ring||ring===0&&e===0;e++){
+   for(const[i,j]of ring?[[e,-ring],[ring,e],[-e,ring],[-ring,-e]]:[[0,0]]){
+    const a=gx+i,b=gz+j,x=(a+(v3sHash(a,b)-.5)*.9)*G,z=(b+(v3sHash(b,a+7)-.5)*.9)*G,p=pixel(x,z);
+    if(p==null||nt>=V3S_MAXTREE||!v3sCanopy(data,W,p)||taken.has(cell(x,z)))continue;
+    v3sTree(trees,shade,x,ground(x,z)-.3,z,6+v3sHash(a+3,b+11)*8,[data[p]/255,data[p+1]/255,data[p+2]/255],ground);nt++}
+   if(ring%6===5)yield;
+   if(!ring)break}}
+ const done=[];
+ for(const[k,a]of[['walls',walls],['roofs',roofs],['trees',trees],['shade',shade]]){yield;done.push([k,new Float32Array(a)])}
+ yield;
+ for(const[k,a]of done)v3dUpload(gl,v3dBuf[k],a,true);
+ V3S.count={b:nb,t:nt};
+}
+function v3sDraw(gl,ID){
+ gl.enable(gl.STENCIL_TEST);gl.stencilFunc(gl.NOTEQUAL,1,255);gl.stencilOp(gl.KEEP,gl.KEEP,gl.REPLACE);gl.depthMask(false);gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(-3,-6);gl.uniform1f(v3dLoc.uDark,1);
+ v3dDraw(v3dBuf.shade,gl.TRIANGLES,ID,0,.3);
+ gl.uniform1f(v3dLoc.uDark,0);gl.depthMask(true);gl.disable(gl.STENCIL_TEST);gl.clear(gl.STENCIL_BUFFER_BIT);gl.polygonOffset(0,0);gl.disable(gl.POLYGON_OFFSET_FILL);
+ gl.uniform1f(v3dLoc.uWin,1);v3dDraw(v3dBuf.walls,gl.TRIANGLES,ID,1,1);gl.uniform1f(v3dLoc.uWin,0);
+ v3dDraw(v3dBuf.roofs,gl.TRIANGLES,ID,1,1);v3dDraw(v3dBuf.trees,gl.TRIANGLES,ID,1,1);
 }
 
 // ---- The flight display drawn over the 3D scene ----
@@ -1365,7 +1513,7 @@ function omSetLayer(){
 // The blue frame is inset 12% from each edge of the map (see #omframe), so the area to save is the same 12% inset in pixels.
 function omBounds(){const s=om.getSize();return L.latLngBounds(om.containerPointToLatLng([s.x*.12,s.y*.88]),om.containerPointToLatLng([s.x*.88,s.y*.12]))}
 const omQ=(z0,z1)=>{const b=omBounds(),turn=360*Math.round(b.getCenter().lng/360),wide=b.getEast()-b.getWest()>=360; // the map may be panned round the world
- return `layer=${omLayer}&w=${wide?-180:Math.max(-180,b.getWest()-turn)}&s=${b.getSouth()}&e=${wide?180:Math.min(180,b.getEast()-turn)}&n=${b.getNorth()}&z0=${z0}&z1=${z1}${$('omextra').checked?'&extras=terrain,airspace':''}`};
+ return `layer=${omLayer}&w=${wide?-180:Math.max(-180,b.getWest()-turn)}&s=${b.getSouth()}&e=${wide?180:Math.min(180,b.getEast()-turn)}&n=${b.getNorth()}&z0=${z0}&z1=${z1}${$('omextra').checked?'&extras=terrain,airspace,buildings':''}`};
 function omInit(){
  if(om)return;
  if(!window.L){$('omwrap').innerHTML='<p style="padding:20px">The map library did not load, so the offline map manager is unavailable.</p>';return}
@@ -1383,7 +1531,7 @@ function omPlan(){
   const rs=await Promise.all(ranges.map(([a,b])=>fetch('/precache/plan?'+omQ(a,b)).then(r=>r.json()).catch(()=>null)));
   if(tok!==omTok)return;
   const n=r=>r.missing??r.total,over=r=>r.limit>0&&r.total>r.limit,bad=r=>!r||r.error||over(r)||(r.terrain&&r.terrain.limit>0&&r.terrain.total>r.terrain.limit)||(r.airspace&&r.airspace.tooBig);
-  const xn=r=>(r?.terrain?.missing||0)+(r?.airspace?.missing||0),xb=r=>(r?.terrain?.missing||0)*75000+(r?.airspace?.missing||0)*40000,xs=r=>r?.terrain||r?.airspace?' + terrain & airspace':'';
+  const xn=r=>(r?.terrain?.missing||0)+(r?.airspace?.missing||0)+(r?.buildings?.missing||0),xb=r=>(r?.terrain?.missing||0)*75000+(r?.airspace?.missing||0)*40000+(r?.buildings?.missing||0)*50000,xs=r=>r?.terrain||r?.airspace||r?.buildings?' + terrain, buildings & airspace':'';
   const bytes=r=>n(r)*avg+xb(r),all=r=>n(r)+xn(r);
   const words=r=>!r?'Hub unreachable':r.error?r.error:over(r)?`Too big: ${r.total.toLocaleString()} tiles (limit ${r.limit.toLocaleString()})`:all(r)===0?'Already saved':`${n(r).toLocaleString()} tiles${xs(r)} · ${fmtMB(bytes(r))}`;
   document.querySelectorAll('.opt').forEach((l,i)=>{l.querySelector('i').textContent=words(rs[i]);l.classList.toggle('over',bad(rs[i]))});
