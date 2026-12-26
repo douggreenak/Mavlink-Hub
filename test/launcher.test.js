@@ -251,3 +251,12 @@ test('the firewall rule: named after the bundled node.exe, for every network, ad
   const quoted = windowsFirewall("C:\\O'Neil\\node.exe", { launch: (c, a) => { launched = [c, a]; return {}; } }); quoted.allow();
   assert.ok(launched[1].join(' ').includes("O''Neil"), 'an apostrophe in the path cannot break out of the command');
 });
+
+test('a snap Chromium on Linux gets a window profile it is allowed to write to', () => {
+  const { profileDir } = require('../launcher.js');
+  const data = '/home/x/.local/share/mavlink-hub', snap = '/home/x/snap/chromium/common/mavlink-hub-profile';
+  assert.equal(profileDir('/snap/bin/chromium', data, 'linux', () => true, '/home/x'), snap);
+  assert.equal(profileDir('/usr/bin/chromium-browser', data, 'linux', () => true, '/home/x'), snap);
+  assert.equal(profileDir('/usr/bin/chromium', data, 'linux', () => false, '/home/x'), path.join(data, 'launcher-profile'));
+  assert.equal(profileDir('/usr/bin/google-chrome', data, 'linux', () => true, '/home/x'), path.join(data, 'launcher-profile'));
+});

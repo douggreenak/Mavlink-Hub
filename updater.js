@@ -2,12 +2,13 @@
 // Checks GitHub for a newer MAVLink Hub and, when asked, downloads and installs it.
 //
 //  - Looks at the project's latest GitHub release and compares its version with this one. Nothing is sent but the request.
-//  - Installing downloads this computer's own download from that release (MAVLink-Hub-Setup.exe or MAVLink-Hub.dmg, the same files
-//    people install from), checks it against the release's SHA256SUMS.txt, and refuses to go on if the checksum is wrong.
+//  - Installing downloads this computer's own download from that release (MAVLink-Hub-Setup.exe, MAVLink-Hub.dmg or
+//    MAVLink-Hub-Linux.run, the same files people install from), checks it against the release's SHA256SUMS.txt, and refuses to go on if the checksum is wrong.
 //    Only github.com release downloads over https are accepted.
 //  - Windows: a small PowerShell helper (written to the saved-data folder) waits for the hub and its window to close, runs the
 //    installer silently over the app folder (hub.env and saved data are never touched) and starts the hub again.
 //  - Mac: the new MAVLink Hub.app is copied out of the disk image beside the old one and swapped in; the app then reopens itself.
+//  - Linux: the new installer replaces the app folder, then a small shell command waits for this hub to exit and starts the new one.
 //  - Only the downloaded app can update itself. A Git checkout or `node server.js` just gets a link to the release page.
 const fs = require('fs'), path = require('path'), os = require('os'), https = require('https'), http = require('http'), crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
@@ -15,7 +16,7 @@ const { spawn, execFile } = require('child_process');
 const API = 'https://api.github.com/repos/douggreenak/Mavlink-Hub/releases/latest';
 const PAGE = 'https://github.com/douggreenak/Mavlink-Hub/';
 const MAC_APP = 'MAVLink Hub.app';
-const ASSET = { win32: 'MAVLink-Hub-Setup.exe', darwin: 'MAVLink-Hub.dmg' };
+const ASSET = { win32: 'MAVLink-Hub-Setup.exe', darwin: 'MAVLink-Hub.dmg', linux: 'MAVLink-Hub-Linux.run' };
 const RELAUNCH_MARKER = path.join(os.tmpdir(), 'mavlink-hub-relaunch');   // the Mac app reads this on its way out (see mac/HubWindow.swift)
 
 const parts = (v) => String(v).replace(/^v/i, '').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
@@ -46,7 +47,12 @@ function installKind({ platform = process.platform, serverDir, exists = fs.exist
     if (!writable(m[1]) || !writable(path.dirname(m[1]))) return no('MAVLink Hub is in a folder you cannot change, so it cannot replace itself. Move it to Applications (or your own folder).');
     return { kind: 'mac', app: m[1] };
   }
-  return no('Updates install themselves only in the downloaded Windows and Mac apps.');
+  if (platform === 'linux') {
+    if (!exists(path.join(serverDir, 'runtime', 'node')) || !exists(path.join(serverDir, 'mavlink-hub'))) return no('Updates install themselves only in the downloaded app. This copy runs from a source folder.');
+    if (!writable(serverDir) || !writable(path.dirname(serverDir))) return no('MAVLink Hub is in a folder you cannot change, so it cannot replace itself. Install it again for your own user.');
+    return { kind: 'linux', dir: serverDir };
+  }
+  return no('Updates install themselves only in the downloaded Windows, Mac and Linux apps.');
 }
 
 function get(url, { allowHttp = false, headers = {}, timeout = 30000, hops = 0 } = {}) {
@@ -228,6 +234,16 @@ function createUpdater(o) {
         fs.writeFileSync(script, WINDOWS_HELPER);
         const c = spawnFn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script, '-Setup', file, '-Dest', how.dir, '-HubPid', String(pid), '-OwnerPid', String(ownerPid)],
           { detached: true, stdio: 'ignore', windowsHide: true });
+        if (c.on) c.on('error', () => {}); if (c.unref) c.unref();
+      } else if (how.kind === 'linux') {
+        await new Promise((resolve, reject) => {
+          const c = spawnFn('/bin/sh', [file, '--update', '--dir', how.dir], { cwd: os.homedir(), stdio: ['ignore', 'inherit', 'inherit'] });
+          c.on('error', reject); c.on('exit', (code) => (code === 0 ? resolve() : reject(new Error('The installer stopped with an error; see the log.'))));
+        });
+        try { fs.unlinkSync(file); } catch (e) { /* kept for the next try */ }
+        // Wait for this hub to be gone, so the new one can have its ports. The open window reconnects to it by itself.
+        const c = spawnFn('/bin/sh', ['-c', 'while kill -0 "$1" 2>/dev/null; do sleep 0.3; done; LAUNCHER_NO_WINDOW=1 exec "$2"', 'sh', String(pid), path.join(how.dir, 'mavlink-hub')],
+          { cwd: os.homedir(), detached: true, stdio: 'ignore' });
         if (c.on) c.on('error', () => {}); if (c.unref) c.unref();
       } else {
         await swapMacApp({ dmg: file, app: how.app, extract, now });

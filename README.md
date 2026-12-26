@@ -9,6 +9,7 @@ phone on the same network opens a live dashboard in the browser.
   the bytes out to any number of browsers over Server-Sent Events.
 - **Works offline.** Map tiles are cached on disk the first time they are viewed, and
   whole areas can be downloaded ahead of a trip from the *Offline* tab.
+- **Easy to move.** The *Offline* tab downloads everything the hub has saved as one backup file and restores it on another hub.
 - **Nothing to install.** Download, install, open: the download includes its own Node.js. Leaflet and
   the QR library are bundled too, so it even works without internet.
 
@@ -16,8 +17,9 @@ Jump to [Setting up a hub laptop](#setting-up-a-hub-laptop-windows).
 
 <table align="center">
 <tr>
-<td align="center" width="50%"><a href="https://github.com/douggreenak/Mavlink-Hub/releases/latest/download/MAVLink-Hub-Setup.exe"><img src="docs/buttons/download-windows.svg" alt="Download for Windows" width="300"></a><br><sub>An installer, about 37 MB. Run it; MAVLink Hub appears in your Start menu.</sub></td>
-<td align="center" width="50%"><a href="https://github.com/douggreenak/Mavlink-Hub/releases/latest/download/MAVLink-Hub.dmg"><img src="docs/buttons/download-mac.svg" alt="Download for Mac" width="300"></a><br><sub>A disk image, about 88 MB, Apple Silicon and Intel. Open it and drag MAVLink Hub to Applications.</sub></td>
+<td align="center" width="33%"><a href="https://github.com/douggreenak/Mavlink-Hub/releases/latest/download/MAVLink-Hub-Setup.exe"><img src="docs/buttons/download-windows.svg" alt="Download for Windows" width="240"></a><br><sub>An installer, about 27 MB. Run it; MAVLink Hub appears in your Start menu.</sub></td>
+<td align="center" width="33%"><a href="https://github.com/douggreenak/Mavlink-Hub/releases/latest/download/MAVLink-Hub.dmg"><img src="docs/buttons/download-mac.svg" alt="Download for Mac" width="240"></a><br><sub>A disk image, about 103 MB, Apple Silicon and Intel. Open it and drag MAVLink Hub to Applications.</sub></td>
+<td align="center" width="33%"><a href="https://github.com/douggreenak/Mavlink-Hub/releases/latest/download/MAVLink-Hub-Linux.run"><img src="docs/buttons/download-linux.svg" alt="Download for Linux" width="240"></a><br><sub>An installer, about 101 MB, for 64-bit PCs and Raspberry Pi. Run <code>sh MAVLink-Hub-Linux.run</code>.</sub></td>
 </tr>
 </table>
 
@@ -94,7 +96,22 @@ Same idea, with a Mac app instead of the batch file.
 Saved maps, airspace data and settings are kept in `~/Library/Application Support/MAVLink Hub`, never inside the app,
 so replacing the app with a newer one loses nothing.
 
-The Mac app is the only difference; everything below applies to both.
+### On Linux
+
+For 64-bit Intel and AMD computers, and ARM ones such as a Raspberry Pi 4 or 5 running a 64-bit system.
+
+1. Download [MAVLink-Hub-Linux.run](https://github.com/douggreenak/Mavlink-Hub/releases/latest/download/MAVLink-Hub-Linux.run).
+2. In a terminal, in the folder it downloaded to: `sh MAVLink-Hub-Linux.run`. It installs for your user (no `sudo`), puts
+   **MAVLink Hub** in the applications menu and opens it. Node.js is included.
+3. If you use a firewall, allow TCP port 8080 and UDP port 14550 (with `ufw`: `sudo ufw allow 8080/tcp` and
+   `sudo ufw allow 14550/udp`).
+
+The MAVLink Hub window opens in Chrome, Chromium, Edge or Brave when one is installed, and as a tab in your default browser
+otherwise. On a computer with no screen, run `~/.local/share/mavlink-hub-app/mavlink-hub --server` (for example from a systemd
+service) and open `http://<its address>:8080` from another device. `mavlink-hub --uninstall` removes the program and keeps
+your saved data, which lives in `~/.local/share/mavlink-hub`.
+
+Everything below applies to all three.
 
 ### 3. Connect the plane's telemetry
 
@@ -149,6 +166,19 @@ over the packets; close them there, or give the hub a different `UDP_PORT` (see 
 - Consider a **hub.env** file (copy `hub.env.example`) if you want a different port or map
   settings. Nothing is needed for a plain setup.
 
+### Moving to another hub
+
+On the *Offline* tab, **Download backup** saves one `.tar` file with the saved maps and terrain, airspace (including your own
+GeoJSON files), flight plans and the shared settings. Open the dashboard on the new hub, go to the same place, choose
+**Restore from a backup…** and pick the file. It works between Windows, Mac and Linux, from any device that can open the
+dashboard.
+
+A restore adds to what the hub already has and deletes nothing; where both have the same item the newer one is kept, and
+settings come from the backup. An upload that is damaged or cut short changes nothing. `hub.env` is left out on purpose (copy
+it by hand if you changed it), as are logs and each browser's own choices such as theme. The hub unpacks a restore before
+moving it into place, so it needs free disk space for about the size of the backup. Like the rest of the dashboard, this is
+open to anyone on the hub's network.
+
 ### Updating
 
 The MAVLink Hub window has an **Updates** card. It checks GitHub for a newer release when the window opens (and whenever you press
@@ -159,7 +189,7 @@ and airspace live*), and `hub.env` is never overwritten, so nothing is lost. Do 
 installs.
 
 It can only update the installed app. A copy run from a Git checkout is told about the new version and given a link; there,
-`git pull`. On a Mac the app must be somewhere it can write to (Applications). Set `UPDATE_CHECK=off` in `hub.env` to turn the
+`git pull`. On a Mac the app must be somewhere it can write to (Applications). On Linux the window stays open while the hub restarts. Set `UPDATE_CHECK=off` in `hub.env` to turn the
 checking off. The only thing sent is the request to GitHub's public releases API.
 
 ### Troubleshooting
@@ -221,7 +251,7 @@ folder, and the **Show log** button displays them.
 
 - **Windows without the window**: `start.bat` runs the hub in a plain console.
 - **Mac from a Git checkout**: `start.command` does the same in a Terminal window.
-- **Linux, or any computer**: `node launcher.js` for the window, or `node server.js` for just the hub.
+- **Any computer from a Git checkout**: `node launcher.js` for the window, or `node server.js` for just the hub.
 - **From a Git checkout** (no bundled Node): install [Node.js](https://nodejs.org) 18 or newer, then run one of the commands
   above. The launchers use the bundled copy in `runtime/` when there is one and fall back to the Node on your computer.
 
@@ -467,10 +497,10 @@ to point it at another machine.
 
 ## Building the downloads
 
-The two downloads, the Windows installer and the Mac disk image, are built by one script and are not stored in the repository (they are large):
+The three downloads, the Windows installer, the Mac disk image and the Linux installer, are built by one script and are not stored in the repository (they are large):
 
 ```bash
-node tools/build-packages.js            # both, with the current Node LTS, into dist/
+node tools/build-packages.js            # all three, with the current Node LTS, into dist/
 node tools/build-packages.js --only mac # one of them
 node tools/build-packages.js --node v24.22.2
 node tools/build-packages.js --zips     # also a portable ZIP of each, for trying a build locally
@@ -483,7 +513,7 @@ launcher picks the right one). `dist/SHA256SUMS.txt` lists the checksum of each 
 
 The Windows installer is built with [NSIS](https://nsis.sourceforge.io) (`brew install makensis`) and the Mac disk image with `hdiutil`,
 so a full build runs on a Mac; elsewhere `--no-installers` makes just the app folders (with `--zips`, as ZIPs). To publish a version, push a tag; a GitHub Action
-builds the installer and disk image and attaches them (and the checksums) to a release, which is what the download buttons point at:
+builds the installers and disk image and attaches them (and the checksums) to a release, which is what the download buttons point at:
 
 ```bash
 git tag v1.0.0

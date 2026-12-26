@@ -8,7 +8,7 @@
 //   - every POST must carry an "X-Launcher: 1" header and, if the browser sends an Origin, it must be the hub
 //     itself. A header like that forces a cross-origin pre-flight that the hub never approves, so another web page
 //     cannot make your browser press Stop.
-const fs = require('fs'), path = require('path'), { spawn, execFile } = require('child_process');
+const fs = require('fs'), path = require('path'), { spawn, execFile } = require('child_process'), { pipeline } = require('stream');
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
@@ -93,7 +93,7 @@ function createLauncherApi(o) {
     const port = req.socket.localPort, why = guard(req, port);
     if (why) { res.writeHead(403, { 'Content-Type': 'text/plain' }); res.end(why); return true; }
     if (url === '/launcher' && req.method === 'GET') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' }); fs.createReadStream(page).pipe(res); return true;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' }); pipeline(fs.createReadStream(page), res, () => {}); return true;
     }
     if (url === '/launcher/stream' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });

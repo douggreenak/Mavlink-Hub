@@ -11,6 +11,8 @@
 //   AIRSPACE_MAX_FLOOR_FT (400) - hide airspace whose floor is above this height, to keep the map readable
 const dgram = require('dgram'), http = require('http'), https = require('https'), fs = require('fs');
 const os = require('os'), path = require('path'), zlib = require('zlib'), crypto = require('crypto');
+const { pipeline, Readable } = require('stream');
+const fsp = fs.promises;
 
 // KEY=VALUE lines from a settings file; real environment variables win over the file.
 function applyEnvFile(file, env = process.env) {
@@ -39,6 +41,7 @@ const MAX_TILES = (process.env.MAX_TILES || '').trim() === '' ? 500 : Math.max(0
 const DATA_DIR = process.env.DATA_DIR || defaultDataDir();
 const CACHE = path.join(DATA_DIR, 'cache');
 const { createPlanStore } = require('./plan-store.js');
+const { createBackup } = require('./backup.js');
 const plans = createPlanStore(path.join(DATA_DIR, 'plans'));
 
 // Earlier versions kept cache/ and settings.json next to server.js. Move them once, so nothing is lost.
@@ -64,6 +67,7 @@ const { createAirspace, LAYER_IDS: AIRSPACE_LAYERS } = require('./airspace.js');
 const { createLauncherApi } = require('./launcher-api.js');
 const { createUpdater } = require('./updater.js');
 const VERSION = require('./package.json').version;
+const backup = createBackup({ dataDir: DATA_DIR, version: VERSION });
 const stats = { packets: 0, bytes: 0, last: 0 };   // what the radio side has sent us, for the launcher window
 let launcher = null, startedAt = Date.now();
 process.on('exit', () => { if (launcher) launcher.shutdown(); });   // never leave a test flight running behind a stopped hub
@@ -71,6 +75,17 @@ process.on('exit', () => { if (launcher) launcher.shutdown(); });   // never lea
 // Settings shared by every connected laptop (units + hidden tiles), saved in DATA_DIR.
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 let settings = { units: 'metric', hidden: [] };
+// Written beside, then renamed, so a power cut cannot leave half a file where a good one was.
+function writeAtomic(file, data) {
+  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  try { fs.writeFileSync(tmp, data); fs.renameSync(tmp, file); }
+  catch (e) { try { fs.unlinkSync(tmp); } catch (x) { /* never made */ } throw e; }
+}
+const saveSettings = () => writeAtomic(SETTINGS_FILE, JSON.stringify(settings, null, 2));
+function applySettings(o) {
+  if (['metric', 'imperial'].includes(o?.units)) settings.units = o.units;
+  if (Array.isArray(o?.hidden)) settings.hidden = o.hidden.filter((x) => typeof x === 'string' && x.length < 60).slice(0, 100);
+}
 function loadSettings() { try { settings = { units: 'metric', hidden: [], ...JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) }; } catch (e) {} }
 loadSettings();
 // ---- Demo flight, run by the hub: every screen connected to this hub sees the same simulated flight ----
@@ -109,7 +124,7 @@ process.on('exit', () => { if (demo) clearInterval(demo.timer); });
 function setUnits(u) {
   if (!['metric', 'imperial'].includes(u)) return false;
   settings.units = u;
-  try { fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2)); } catch (e) { /* kept for this session */ }
+  try { saveSettings(); } catch (e) { /* kept for this session */ }
   broadcast(settingsEvent());
   return true;
 }
@@ -135,7 +150,7 @@ function broadcastData(line) {
 // Static files: compressed once and kept in memory, with an ETag so a reload costs a 304. (Phones on weak Wi-Fi feel this most.)
 const staticCache = new Map();
 function sendStatic(req, res, file, type, cache) {
-  let st; try { st = fs.statSync(file); } catch (e) { res.writeHead(404).end('Not found'); return; }
+  let st; try { st = fs.statSync(file); if (!st.isFile()) throw new Error('not a file'); } catch (e) { res.writeHead(404).end('Not found'); return; }
   let e = staticCache.get(file);
   if (!e || e.mtime !== st.mtimeMs) {
     const raw = fs.readFileSync(file);
@@ -158,6 +173,7 @@ const TILES = {
   // Built from USGS 3DEP (about 10 m in the US, including Alaska), SRTM and other public datasets. No key needed.
   terrain: { tpl: process.env.TILE_TERRAIN_URL || 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png', type: 'image/png' },
 };
+const isLayer = (l) => Object.prototype.hasOwnProperty.call(TILES, l);
 const tileUrl = (l, z, x, y) => fill(TILES[l].tpl, z, x, y);
 const tileFile = (l, z, x, y) => path.join(CACHE, 'tiles', l, String(z), String(x), String(y));
 
@@ -170,27 +186,45 @@ function download(url, hops = 0) {
         r.resume(); return resolve(download(new URL(r.headers.location, url).href, hops + 1));
       }
       if (r.statusCode !== 200) { r.resume(); return reject(new Error('HTTP ' + r.statusCode)); }
-      const chunks = []; r.on('data', (c) => chunks.push(c)); r.on('end', () => resolve(Buffer.concat(chunks)));
+      const chunks = []; r.on('data', (c) => chunks.push(c));
+      r.on('end', () => (r.complete ? resolve(Buffer.concat(chunks)) : reject(new Error('connection lost'))));
+      r.on('error', reject); r.on('aborted', () => reject(new Error('connection lost')));
     });
     req.on('timeout', () => req.destroy(new Error('timed out after ' + DOWNLOAD_TIMEOUT / 1000 + ' s')));
     req.on('error', reject);
   });
 }
 let warned = 0;
+const fetching = new Map();   // one download per tile, however many screens ask for it at once
 async function ensure(file, url) {
   if (fs.existsSync(file)) return;
-  let buf;
-  try { buf = await download(url); }
-  catch (e) { if (warned++ < 3) console.log('Map tile download failed (is this computer online?):', e.message); throw e; }
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, buf);
+  let p = fetching.get(file);
+  if (!p) {
+    p = (async () => {
+      let buf;
+      try { buf = await download(url); if (!buf.length) throw new Error('empty reply'); }
+      catch (e) { if (warned++ < 3) console.log('Map tile download failed (is this computer online?):', e.message); throw e; }
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      writeAtomic(file, buf);
+    })();
+    fetching.set(file, p);
+    p.then(() => fetching.delete(file), () => fetching.delete(file));
+  }
+  return p;
+}
+// Send a file, closing it again if the browser goes away part-way.
+function sendFile(res, file, headers) {
+  const stream = fs.createReadStream(file);
+  stream.once('open', () => { res.writeHead(200, headers); pipeline(stream, res, () => {}); });
+  stream.once('error', () => { if (!res.headersSent) res.writeHead(404); res.end(); });
 }
 async function serveTile(l, z, x, y, res) {
   try {
+    const n = 2 ** +z;
+    if (+x >= n || +y >= n) throw new Error('no such tile');
     const f = tileFile(l, z, x, y);
     await ensure(f, tileUrl(l, z, x, y));
-    res.writeHead(200, { 'Content-Type': TILES[l].type, 'Cache-Control': 'public, max-age=86400' });
-    fs.createReadStream(f).pipe(res);
+    sendFile(res, f, { 'Content-Type': TILES[l].type, 'Cache-Control': 'public, max-age=86400' });
   } catch (e) { res.writeHead(404).end(); }
 }
 
@@ -205,35 +239,39 @@ function ranges(b, z0, z1) {
   return out;
 }
 const countOf = (rs) => rs.reduce((a, r) => a + Math.max(0, r.x1 - r.x0 + 1) * Math.max(0, r.y1 - r.y0 + 1), 0);
-function listOf(rs) {
-  const out = [];
-  for (const r of rs) for (let x = r.x0; x <= r.x1; x++) for (let y = r.y0; y <= r.y1; y++) out.push([r.z, x, y]);
-  return out;
-}
+function* tilesOf(rs) { for (const r of rs) for (let x = r.x0; x <= r.x1; x++) for (let y = r.y0; y <= r.y1; y++) yield [r.z, x, y]; }
+const listOf = (rs) => [...tilesOf(rs)];
 function parsePlan(qs) {
   const q = new URLSearchParams(qs), l = q.get('layer');
   const num = (k) => (q.get(k) || '').trim() === '' ? NaN : +q.get(k);   // a missing field is an error, not 0
   const a = { w: num('w'), e: num('e'), s: num('s'), n: num('n') };
   const z0 = Math.max(0, Math.floor(num('z0'))), z1 = Math.min(PRECACHE_MAX_ZOOM, Math.floor(num('z1')));
-  if (!TILES[l] || Object.values(a).some(isNaN) || isNaN(z0) || isNaN(z1) || z0 > z1) return { error: 'Bad request' };
+  if (!isLayer(l) || Object.values(a).some(isNaN) || isNaN(z0) || isNaN(z1) || z0 > z1) return { error: 'Bad request' };
   const b = { w: Math.min(a.w, a.e), e: Math.max(a.w, a.e), s: Math.max(-85, Math.min(a.s, a.n)), n: Math.min(85, Math.max(a.s, a.n)) };
   return { l, rs: ranges(b, z0, z1), b };
 }
+// These walk the saved tiles without blocking: with a big offline area that takes seconds, and telemetry must keep flowing.
 const ls = (d) => { try { return fs.readdirSync(d); } catch (e) { return []; } };
-function summary(l) {
+const lsa = (d) => fsp.readdir(d).catch(() => []);
+const isTile = (name) => /^\d+$/.test(name);
+async function summary(l) {
   const zooms = {}; let tiles = 0, bytes = 0; const base = path.join(CACHE, 'tiles', l);
-  for (const z of ls(base)) {
+  for (const z of await lsa(base)) {
     let n = 0, b = 0;
-    for (const x of ls(path.join(base, z))) for (const y of ls(path.join(base, z, x))) {
-      n++; try { b += fs.statSync(path.join(base, z, x, y)).size; } catch (e) {}
+    for (const x of await lsa(path.join(base, z))) {
+      const names = (await lsa(path.join(base, z, x))).filter(isTile);
+      for (let i = 0; i < names.length; i += 64) {
+        const sizes = await Promise.all(names.slice(i, i + 64).map((y) => fsp.stat(path.join(base, z, x, y)).then((s) => s.size, () => null)));
+        for (const s of sizes) if (s != null) { n++; b += s; }
+      }
     }
     if (n) { zooms[z] = { tiles: n, bytes: b }; tiles += n; bytes += b; }
   }
   return { layer: l, zooms, avg: tiles ? Math.round(bytes / tiles) : 0, dir: CACHE };
 }
-function coverage(l, z) {
+async function coverage(l, z) {
   const out = [], base = path.join(CACHE, 'tiles', l, String(z));
-  for (const x of ls(base)) for (const y of ls(path.join(base, x))) { out.push([+x, +y]); if (out.length >= 20000) return out; }
+  for (const x of await lsa(base)) for (const y of await lsa(path.join(base, x))) { if (isTile(y)) out.push([+x, +y]); if (out.length >= 20000) return out; }
   return out;
 }
 
@@ -277,15 +315,56 @@ const airspace = createAirspace({
   ...(process.env.AIRSPACE_TFR_URL ? { tfrBase: process.env.AIRSPACE_TFR_URL } : {}),
 });
 
+// Anything that changes what the hub has saved must not be reachable from some other website open in the same browser.
+function crossSite(req) {
+  const origin = req.headers.origin, site = req.headers['sec-fetch-site'];
+  return (!!origin && origin !== 'http://' + req.headers.host) || site === 'cross-site';
+}
+const CHANGES = new Set(['/precache', '/precache/cancel', '/cache/clear']);
+
 function handle(req, res) {
+  try { route(req, res); }
+  catch (e) {
+    console.error('Request failed:', req.url, (e && e.stack) || e);
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  }
+}
+
+function route(req, res) {
   let m;
   const [url, qs = ''] = req.url.split('?');
   if (url.startsWith('/launcher') && launcher && launcher.handle(req, res, url, qs)) return;
+  if (req.method === 'POST' && (CHANGES.has(url) || url === '/settings') && crossSite(req)) { res.writeHead(403).end('Forbidden'); return; }
+  if ((url === '/precache' || url === '/precache/cancel') && req.method !== 'POST') { res.writeHead(405, { Allow: 'POST' }).end('Use POST'); return; }
+  if (url === '/backup/info' && req.method === 'GET') {
+    backup.info().then((r) => json(res, r), (e) => json(res, { error: e.message }));
+    return;
+  }
+  if (url === '/backup' && req.method === 'GET') {
+    const day = new Date().toISOString().slice(0, 10);
+    res.writeHead(200, { 'Content-Type': 'application/x-tar', 'Content-Disposition': `attachment; filename="mavlink-hub-backup-${day}.tar"`, 'Cache-Control': 'no-store' });
+    pipeline(Readable.from(backup.chunks()), res, (e) => { if (e && e.code !== 'ERR_STREAM_PREMATURE_CLOSE') console.error('Backup failed:', e.message); });
+    return;
+  }
+  if (url === '/backup/restore' && req.method === 'POST') {
+    const reply = (status, o) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (req.headers['x-hub'] !== '1' || crossSite(req)) return reply(403, { error: 'Forbidden' });
+    if (job.running) { req.resume(); return reply(409, { error: 'Wait for the running map download to finish, then restore' }); }
+    if (backup.busy()) { req.resume(); return reply(409, { error: 'A restore is already running' }); }
+    req.setTimeout(120000, () => req.destroy());   // an upload that stops dead must not hold the restore forever
+    backup.restore(req).then((r) => {
+      if (r.settings) { applySettings(r.settings); saveSettings(); broadcast(settingsEvent()); }
+      broadcast('event: plans\ndata: {}\n\n');
+      reply(200, { ok: true, added: r.added, kept: r.kept, skipped: r.skipped });
+    }).catch((e) => { if (!res.destroyed) reply(400, { error: e.message }); });
+    return;
+  }
   if ((m = url.match(/^\/(?:assets\/)?(icon\.png|hub\.ico)$/)) || url === '/favicon.ico') {
     const name = m ? m[1] : 'icon.png', f = path.join(__dirname, 'assets', name);
     if (!fs.existsSync(f)) { res.writeHead(404).end(); return; }
     res.writeHead(200, { 'Content-Type': name.endsWith('.ico') ? 'image/x-icon' : 'image/png', 'Cache-Control': 'public, max-age=86400' });
-    fs.createReadStream(f).pipe(res); return;
+    pipeline(fs.createReadStream(f), res, () => {}); return;
   }
   if (url === '/stream') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
@@ -293,7 +372,7 @@ function handle(req, res) {
     res.write(settingsEvent());
     res.write(demoEvent());
     viewers.add(res);
-    req.on('close', () => viewers.delete(res));
+    res.on('close', () => viewers.delete(res));
   } else if ((m = url.match(/^\/tiles\/(street|sat|terrain)\/(\d+)\/(\d+)\/(\d+)$/))) {
     if (+m[2] > TILE_MAX_ZOOM) return res.writeHead(404).end();
     serveTile(m[1], m[2], m[3], m[4], res);
@@ -326,12 +405,13 @@ function handle(req, res) {
     const p = parsePlan(qs);
     if (p.error) return json(res, { error: p.error });
     if (job.running) return json(res, { error: 'A map download is already running' });
+    if (backup.busy()) return json(res, { error: 'Wait for the restore to finish first' });
     const total = countOf(p.rs);
     if (MAX_TILES && total > MAX_TILES) return json(res, { error: `That is ${total} tiles; the limit is ${MAX_TILES} per download (set MAX_TILES to change it). Shrink the area or lower the detail.` });
-    const list = listOf(p.rs), ex = extrasOf(p, qs), tlist = ex.terrain ? listOf(ex.terrain) : [], apl = ex.airspace ? airspace.plan(p.b) : null;
-    if (tlist.length && EXTRA_MAX && tlist.length > EXTRA_MAX) return json(res, { error: `The terrain for that area is ${tlist.length} tiles; the limit is ${EXTRA_MAX}. Shrink the area.` });
+    const ex = extrasOf(p, qs), tcount = ex.terrain ? countOf(ex.terrain) : 0, apl = ex.airspace ? airspace.plan(p.b) : null;
+    if (EXTRA_MAX && tcount > EXTRA_MAX) return json(res, { error: `The terrain for that area is ${tcount} tiles; the limit is ${EXTRA_MAX}. Shrink the area.` });
     if (apl && apl.tooBig) return json(res, { error: 'That area is too big to save its airspace too. Shrink the area.' });
-    job = { done: 0, total: list.length + tlist.length + (apl ? apl.missing : 0), running: true, failed: 0, cancel: false, phase: 'Map tiles' };
+    job = { done: 0, total: total + tcount + (apl ? apl.missing : 0), running: true, failed: 0, cancel: false, phase: 'Map tiles' };
     (async () => {
       const run = async (layer, items, phase) => {
         job.phase = phase;
@@ -344,8 +424,8 @@ function handle(req, res) {
         }
       };
       try {
-        await run(p.l, list, p.l === 'terrain' ? 'Terrain' : 'Map tiles');
-        if (tlist.length) await run('terrain', tlist, 'Terrain');
+        await run(p.l, tilesOf(p.rs), p.l === 'terrain' ? 'Terrain' : 'Map tiles');
+        if (tcount) await run('terrain', tilesOf(ex.terrain), 'Terrain');
         if (apl && !job.cancel) {
           job.phase = 'Airspace';
           const r = await airspace.prefetch(p.b, { step: (ok) => { job.done++; if (!ok) job.failed++; }, cancelled: () => job.cancel });
@@ -361,17 +441,20 @@ function handle(req, res) {
     json(res, job);
   } else if (url === '/cache/summary') {
     const l = new URLSearchParams(qs).get('layer');
-    json(res, TILES[l] ? summary(l) : { error: 'Bad layer' });
+    if (!isLayer(l)) return json(res, { error: 'Bad layer' });
+    summary(l).then((s) => json(res, s), () => json(res, { error: 'Could not read the saved tiles' }));
   } else if (url === '/cache/coverage') {
     const q = new URLSearchParams(qs), l = q.get('layer'), z = Math.floor(+q.get('z'));
-    json(res, TILES[l] && z >= 0 && z <= TILE_MAX_ZOOM ? { z, tiles: coverage(l, z) } : { error: 'Bad request' });
+    if (!isLayer(l) || !(z >= 0 && z <= TILE_MAX_ZOOM)) return json(res, { error: 'Bad request' });
+    coverage(l, z).then((tiles) => json(res, { z, tiles }), () => json(res, { error: 'Could not read the saved tiles' }));
   } else if (url === '/cache/clear' && req.method === 'POST') {
     // With only ?layer= this removes the whole layer; with the same w/s/e/n/z0/z1 as a download
     // plan it removes just that area at those zooms.
     const q = new URLSearchParams(qs), l = q.get('layer');
-    if (!TILES[l]) return json(res, { error: 'Bad layer' });
+    if (!isLayer(l)) return json(res, { error: 'Bad layer' });
+    if (backup.busy()) return json(res, { error: 'Wait for the restore to finish first' });
     if (job.running) return json(res, { error: 'Wait for the running download to finish first' });
-    if (!q.has('w')) { fs.rmSync(path.join(CACHE, 'tiles', l), { recursive: true, force: true }); return json(res, { ok: true }); }
+    if (!q.has('w')) { fsp.rm(path.join(CACHE, 'tiles', l), { recursive: true, force: true }).then(() => json(res, { ok: true }), (e) => json(res, { error: e.message })); return; }
     const p = parsePlan(qs);
     if (p.error) return json(res, { error: p.error });
     json(res, { ok: true, deleted: clearArea(p.l, p.rs) });
@@ -394,9 +477,9 @@ function handle(req, res) {
       if (over) return;
       try {
         const o = JSON.parse(body);
-        if (['metric', 'imperial'].includes(o.units)) settings.units = o.units;
-        if (Array.isArray(o.hidden)) settings.hidden = o.hidden.filter((x) => typeof x === 'string' && x.length < 60).slice(0, 100);
-        fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2));
+        if (!o || typeof o !== 'object') throw new Error('not an object');
+        applySettings(o);
+        saveSettings();
         broadcast(settingsEvent());
         json(res, settings);
       } catch (e) { res.writeHead(400).end('Bad JSON'); }
@@ -452,8 +535,9 @@ function start({ udpPort = UDP_PORT, webPort = WEB_PORT, host = '0.0.0.0', migra
   if (migrate) { try { if (migrateOldData()) loadSettings(); } catch (e) { console.error('Could not move old saved maps:', e.message); } }
   fs.mkdirSync(DATA_DIR, { recursive: true });
   return new Promise((resolve, reject) => {
-    const udp = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    const udp = dgram.createSocket('udp4');   // not shared: a second hub on the same port must fail loudly, not steal the telemetry
     const web = http.createServer(handle);
+    web.requestTimeout = 0;   // restoring a large backup over Wi-Fi takes longer than Node's five-minute default (headers are still timed)
     web.on('connection', (s) => s.setNoDelay(true));   // send each telemetry line at once instead of waiting to batch it (Nagle)
     udp.on('message', (msg) => { realLast = Date.now(); if (demo) stopDemo(); stats.packets++; stats.bytes += msg.length; stats.last = Date.now(); broadcastData(`data: ${msg.toString('base64')}\n\n`); });
     udp.once('error', reject);

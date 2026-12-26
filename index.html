@@ -25,7 +25,7 @@ header{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:center;padding:10px
 h1{color:var(--ink);font-size:20px;font-weight:500;letter-spacing:0;margin:0 auto 0 0;display:flex;align-items:center;gap:10px}
 h1 img{width:28px;height:28px;border-radius:7px}
 .chip{padding:5px 12px;border-radius:8px;background:transparent;font-weight:500;font-size:13px;border:1px solid var(--out);color:var(--ink);line-height:1.5;transition:background .15s,border-color .15s}
-button.chip{cursor:pointer}button.chip:hover{background:var(--sh)}
+a.chip{text-decoration:none;display:inline-block}a.chip.on{background:var(--pc);color:var(--opc)}button.chip{cursor:pointer}button.chip:hover{background:var(--sh)}
 .chip.on{background:var(--pc);color:var(--opc);border-color:transparent}button.chip.on:hover{background:var(--pc);filter:brightness(.97)}.chip:disabled{opacity:.45;cursor:default}
 nav{display:flex;justify-content:center;gap:0;padding:0 24px;margin:0 0 16px;background:var(--sl);border-bottom:1px solid var(--out)}
 nav button{font-weight:500;font-size:14px;border:0;border-bottom:3px solid transparent;padding:13px 22px 10px;border-radius:0;background:transparent;color:var(--mute);cursor:pointer;transition:background .15s,color .15s}
@@ -290,6 +290,12 @@ button.chip.warn{background:var(--warn);color:var(--owarn)}
   <div class="bar" id="ompbw" style="display:none"><i id="ompb" style="width:0"></i></div>
   <p class="mute small" id="omfoot">Each download is capped on this hub. Tiles you look at on the Map tab are kept automatically.</p></div>
  <div class="card"><h2>Saved so far<span id="omtot" class="mute small"></span></h2><div id="omsum"></div><p class="mute small" id="omdir" style="margin:10px 0 0"></p><div class="mrow" style="margin:12px 0 0"><button class="chip" id="omclear" style="display:none">Delete everything saved for this layer</button></div></div>
+ <div class="card"><h2>Back up or move this hub<span id="bksize" class="mute small"></span></h2>
+  <p class="small" style="margin:0 0 12px">A backup is one file holding the saved maps and terrain, airspace (including your own GeoJSON files), flight plans and the shared settings. To move to another hub, download it here, open the dashboard on the new hub and restore it there.</p>
+  <div class="mrow"><a class="chip on big" id="bkget" href="/backup" download>Download backup</a><button class="chip big" id="bkput">Restore from a backup…</button><input type="file" id="bkfile" accept=".tar,application/x-tar" hidden></div>
+  <div class="bar" id="bkbarw" style="display:none"><i id="bkbar" style="width:0"></i></div>
+  <p class="small" id="bkst" role="status" style="margin:8px 0 0"></p>
+  <p class="mute small" style="margin:8px 0 0">Restoring adds to what this hub already has and deletes nothing. Where both have the same item, the newer one is kept; settings come from the backup. Not included: <b>hub.env</b> (copy it by hand if you changed it) and each browser's own choices, such as theme.</p></div>
 </div>
 <div id="all" class="view"><div class="all" id="allbox"></div></div>
 </main>
@@ -419,7 +425,7 @@ function feed(u){
    if(r.n){const gap=now-r.t;r.iv=r.iv==null?gap:r.iv*.7+gap*.3}   // how often this message really arrives
    r.n++;r.t=now;Object.assign(r.f,f);ok++;lastRx=now;
    onMessage(df.name,r.f);
-  }else{const q=U[id]||(U[id]={n:0});q.n++;q.len=len;i=end-1}
+  }else if(end>=u.length||u[end]===0xfd||u[end]===0xfe){const q=U[id]||(U[id]={n:0});q.n++;q.len=len;i=end-1}
  }
 }
 
@@ -464,10 +470,10 @@ function mapUpdate(){
    lpredT=[1,2,3,4,5,6].map(k=>L.marker([0,0],{interactive:false,keyboard:false,icon:L.divIcon({className:'ptick',html:'<b></b><span>'+k*10+' s</span>',iconSize:[0,0]})}));
    lp=L.marker([la,lo],{icon:L.divIcon({className:'',iconSize:[34,34],iconAnchor:[17,17],html:'<div class="pl"><svg viewBox="0 0 24 24" width="34" height="34"><path d="M12 2l3 9 7 3v2l-7-1-1 5 2 2v1l-4-1-4 1v-1l2-2-1-5-7 1v-2l7-3z" fill="#F6C343" stroke="#1B2430" stroke-width="1.5"/></svg></div>'})}).addTo(lm);
    lh=L.circleMarker(Home?[Home.lat,Home.lon]:P[0],{radius:7,color:'#fff',weight:2,fillColor:'#2DA86B',fillOpacity:1}).addTo(lm);
-   mapZoom=false;lm.on('zoomstart',()=>{mapZoom=true});lm.on('zoomend',()=>{mapZoom=false;mapFrame()});
+   mapZoom=false;drawnVer=-1;lm.on('zoomstart',()=>{mapZoom=true});lm.on('zoomend',()=>{mapZoom=false;mapFrame()});
    lm.on('dragstart',()=>{follow=false;$('fol').textContent='Follow plane'});
    asInit()}
-  if(!mapZoom){ll.setLatLngs(P);if(Home&&lh)lh.setLatLng([Home.lat,Home.lon])}mapFrame();
+  if(!mapZoom){if(drawnVer!==trackVer){drawnVer=trackVer;ll.setLatLngs(P)}if(Home&&lh)lh.setLatLng([Home.lat,Home.lon])}mapFrame();
  }else{
   $('lf').style.display='none';$('cv').style.display='block';
   const c=$('cv'),r=c.getBoundingClientRect(),k=devicePixelRatio||1;c.width=r.width*k;c.height=r.height*k;
@@ -481,6 +487,8 @@ function mapUpdate(){
  }
 }
 
+// Rewrite an element only when its contents change: less work, and buttons and selected text survive.
+const setHTML=(el,h)=>{if(el._h!==h){el._h=h;el.innerHTML=h}};
 const f=(v,d=0)=>v==null||isNaN(v)?'–':v.toFixed(d);
 function render(){
  const live=Date.now()-lastRx<2000,L_=$('link');
@@ -509,11 +517,11 @@ function render(){
    ['Distance from start',noGps||hm==null?'–':f(CV.len(hm)),UN.len()+(Home?' from home':' from start')],
    ['RSSI',f(rssiRaw()),'raw'],['Pitch',f(Z.pitch*57.2958),'°'],['Roll',f(Z.roll*57.2958),'°'],
    ['Flight mode',modeName(hb)||'–','flight mode']];
-  $('tiles').innerHTML=T.map(([k,v,u,c])=>tileHTML(k,v,u,c)).join('');
+  if(!editing||!$('tiles').innerHTML)setHTML($('tiles'),T.map(([k,v,u,c])=>tileHTML(k,v,u,c)).join(''));
   const n=rc.chancount||0;let h='';
   for(let i=1;i<=n&&i<=18;i++){const v=rc['chan'+i+'_raw'],okc=v>0&&v!==65535; // 0 / 65535 = channel not available
    h+=`<div>CH${i} ${okc?v:'–'}<div class="bar"><i style="width:${okc?clamp((v-1000)/10,0,100):0}%"></i></div></div>`}
-  $('rc').innerHTML=n?h:'No RC channel data received yet.';renderExtra();
+  setHTML($('rc'),n?h:'No RC channel data received yet.');renderExtra();
  }
  if(view==='map')mapUpdate();
  if(view==='all'){
@@ -532,7 +540,7 @@ $('fol').onclick=()=>{follow=!follow;$('fol').textContent=follow?'Following plan
 // Smoothing: each value glides toward the newest reading; position also dead-reckons from ground velocity
 const Z={},ZV={},col={};
 function sm(k,t,st,dt,w){ // critically damped spring; smoothTime = 2 x the old time constants
- if(typeof t!=='number'||isNaN(t))return;const c=Z[k];if(c==null){Z[k]=t;ZV[k]=0;return}
+ if(!Number.isFinite(t))return;const c=Z[k];if(c==null){Z[k]=t;ZV[k]=0;return}
  if(w)t=c+(((t-c+w/2)%w+w)%w-w/2);
  st*=2;const o=2/st,x=o*dt,e=1/(1+x+.48*x*x+.235*x*x*x),ch=c-t,tmp=(ZV[k]+o*ch)*dt;
  ZV[k]=(ZV[k]-o*tmp)*e;Z[k]=t+(ch+tmp)*e}
@@ -621,7 +629,10 @@ function mapFrame(){
  lp.setLatLng([la,lo]);lp.setOpacity(Date.now()-lastRx<2500?1:.4);
  const e=lp.getElement();if(e&&e.firstChild)e.firstChild.style.transform='rotate('+(Z.hdg||0)+'deg)';
  updatePrediction(la,lo);
- if(follow)lm.panTo([la,lo],{animate:false});
+ if(follow){ // only when it has moved a whole pixel: every pan fires 'moveend', which re-checks airspace and redraws labels
+  const at=lm.latLngToContainerPoint([la,lo]),mid=lm.getSize();
+  if(Math.abs(at.x-mid.x/2)>=1||Math.abs(at.y-mid.y/2)>=1)lm.panTo([la,lo],{animate:false});
+ }
 }
 // ---- 3D Vision: synthetic vision over real terrain (a WebGL scene with a flight-display overlay) ----
 // World axes: x = east, y = up, z = north, metres from home. The aircraft model's nose points +z, right wing +x.
@@ -651,11 +662,13 @@ function makeSpinner(el){
 // The hub downloads each tile once and keeps it with the map tiles, so it works offline afterwards (see the Offline tab).
 // Tiles are Terrarium PNGs: height in metres = R*256 + G + B/256 - 32768. Zoom 12 (about 16 m per pixel at Fairbanks) is the
 // detail; zoom 10 and 9 are coarser backdrops (about 150 m and 300 m per pixel) that give the far distance and fill in while the detailed tiles load, so there are never holes or flat patches.
-const DEM_ZS=[12,10,9],DEM={t:new Map(),ver:0,ref:null,busy:0,fail:0,orgKey:null,seen:0,settled:false};
+const DEM_MAX=400; // about 100 MB of heights
+const DEM_ZS=[12,10,9],DEM={tick:0,t:new Map(),ver:0,ref:null,busy:0,fail:0,orgKey:null,seen:0,settled:false};
 function demLoad(z,x,y){
  const k=z+'/'+x+'/'+y,old=DEM.t.get(k);
  if(old&&!(old.s==='fail'&&performance.now()-old.at>30000))return;
- const e={s:'load',d:null,at:0};DEM.t.set(k,e);DEM.busy++;
+ const e={s:'load',d:null,at:0,used:++DEM.tick};DEM.t.set(k,e);DEM.busy++;
+ if(DEM.t.size>DEM_MAX){const old=[...DEM.t].filter(([,t])=>t.s!=='load').sort((a,b)=>a[1].used-b[1].used).slice(0,DEM.t.size-DEM_MAX);for(const[key]of old)DEM.t.delete(key)}
  fetch('/tiles/terrain/'+k).then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.blob()})
   .then(b=>createImageBitmap(b,{premultiplyAlpha:'none',colorSpaceConversion:'none'}))
   .then(im=>{
@@ -674,6 +687,7 @@ function demAt(z,lat,lon){
  for(let j=0;j<2;j++)for(let i=0;i<2;i++){
   const x=x0+i,y=y0+j,tx=Math.floor(x/256),ty=Math.floor(y/256),t=DEM.t.get(z+'/'+tx+'/'+ty);
   if(!t||t.s!=='ok')continue;
+  t.used=DEM.tick;
   const w=(i?ax:1-ax)*(j?ay:1-ay);sum+=w*t.d[(y-ty*256)*256+(x-tx*256)];wt+=w}
  return wt>0?sum/wt:null;
 }
@@ -963,7 +977,7 @@ function v3dFrame(dt){
  // sky
  const f=[ctr[0]-eye[0],ctr[1]-eye[1],ctr[2]-eye[2]],fl=Math.hypot(...f);f.forEach((v,i)=>f[i]=v/fl);
  let r=[f[2]*up[1]-f[1]*up[2],f[0]*up[2]-f[2]*up[0],f[1]*up[0]-f[0]*up[1]];const rl=Math.hypot(...r)||1;r=r.map(v=>v/rl);
- const u2=[r[1]*f[2]-r[2]*f[1],r[2]*f[0]-r[0]*f[2],r[0]*f[1]-r[1]*f[0]],th=Math.tan(v3dFov/2);
+ const u2=[f[1]*r[2]-f[2]*r[1],f[2]*r[0]-f[0]*r[2],f[0]*r[1]-f[1]*r[0]],th=Math.tan(v3dFov/2);
  gl.clearColor(V3D_HOR[0],V3D_HOR[1],V3D_HOR[2],1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
  gl.disable(gl.DEPTH_TEST);gl.useProgram(v3dProgS);
  gl.uniform3fv(v3dSLoc.uF,f);gl.uniform3fv(v3dSLoc.uR,r);gl.uniform3fv(v3dSLoc.uU,u2);gl.uniform2f(v3dSLoc.uT,th*W/H,th);
@@ -979,7 +993,7 @@ function v3dFrame(dt){
  const texOff=()=>{for(const m of MIX)gl.uniform1f(v3dLoc[m],0);for(const u of[2,1,0]){gl.activeTexture(gl.TEXTURE0+u);gl.bindTexture(gl.TEXTURE_2D,V3T.dummy)}};texOff();
  const ID=M4.id();
  if(ready){
-  const svt=v3dTerr==='svt',key=[Math.round(px/V3D_C),Math.round(pz/V3D_C),Math.floor(py/6),svt,DEM.ver].join('|');
+  const svt=v3dTerr==='svt',key=[Math.round(px/V3D_C),Math.round(pz/V3D_C),svt?Math.floor(py/6):0,svt,DEM.ver].join('|'); // height only matters to the synthetic terrain's warning colours
   if(key!==v3dTerrKey){v3dTerrKey=key;const t=v3dBuildTerrain(px,pz,py,svt);v3dUpload(gl,v3dBuf.terrain,t.tris,true);v3dUpload(gl,v3dBuf.lines,t.lines,true)}
   const key2=[Math.round(px/V3D_C2),Math.round(pz/V3D_C2),DEM.ver].join('|');
   if(key2!==v3dTerrKey2){v3dTerrKey2=key2;v3dUpload(gl,v3dBuf.terrain2,v3dBuildTerrain(px,pz,py,false,true).tris,true)}
@@ -1138,10 +1152,10 @@ v3dInit();
 
 let tlast=performance.now(),acc=0;
 function frame(now){
+ requestAnimationFrame(frame); // asked for first: one error in a frame must not freeze the dashboard for good
  const dt=Math.min(.1,(now-tlast)/1000);tlast=now;step(dt);
  if(view==='flight')horizon();if(view==='map')mapFrame();if(view==='synth3d')v3dFrame(dt);
  acc+=dt;if(acc>.1){acc=0;upStats();render()}
- requestAnimationFrame(frame);
 }
 let layer='street',tileL;
 function setLayer(){
@@ -1179,7 +1193,8 @@ function omSetLayer(){
 }
 // The blue frame is inset 12% from each edge of the map (see #omframe), so the area to save is the same 12% inset in pixels.
 function omBounds(){const s=om.getSize();return L.latLngBounds(om.containerPointToLatLng([s.x*.12,s.y*.88]),om.containerPointToLatLng([s.x*.88,s.y*.12]))}
-const omQ=(z0,z1)=>{const b=omBounds();return `layer=${omLayer}&w=${b.getWest()}&s=${b.getSouth()}&e=${b.getEast()}&n=${b.getNorth()}&z0=${z0}&z1=${z1}${$('omextra').checked?'&extras=terrain,airspace':''}`};
+const omQ=(z0,z1)=>{const b=omBounds(),turn=360*Math.round(b.getCenter().lng/360),wide=b.getEast()-b.getWest()>=360; // the map may be panned round the world
+ return `layer=${omLayer}&w=${wide?-180:Math.max(-180,b.getWest()-turn)}&s=${b.getSouth()}&e=${wide?180:Math.min(180,b.getEast()-turn)}&n=${b.getNorth()}&z0=${z0}&z1=${z1}${$('omextra').checked?'&extras=terrain,airspace':''}`};
 function omInit(){
  if(om)return;
  if(!window.L){$('omwrap').innerHTML='<p style="padding:20px">The map library did not load, so the offline map manager is unavailable.</p>';return}
@@ -1239,8 +1254,11 @@ async function drawCov(){
 }
 $('omgo').onclick=async()=>{
  const[z0,z1]=omRange();
- const r=await fetch('/precache?'+omQ(z0,z1)).then(r=>r.json()).catch(()=>({error:'Could not reach the hub'}));
+ const r=await fetch('/precache?'+omQ(z0,z1),{method:'POST'}).then(r=>r.json()).catch(()=>({error:'Could not reach the hub'}));
  if(r.error){$('omst').textContent=r.error;return}
+ omWatch();
+};
+function omWatch(){
  job_running=true;omNote='';$('omstop').style.display='';$('omdel').style.display='none';$('omgo').disabled=true;$('ompbw').style.display='';$('ompb').style.width='0';$('omst').textContent='';
  clearInterval(omPoll);
  omPoll=setInterval(async()=>{
@@ -1251,8 +1269,8 @@ $('omgo').onclick=async()=>{
    omNote=(st.cancel?`Stopped. The ${st.done-st.failed} tiles that finished are kept; press Download again for the rest. `:'Saved. ')+(st.failed?`${st.failed} items could not be downloaded (is this computer online?).`:st.cancel?'':'This area now works without internet: map, terrain and airspace.');$('omst').textContent=omNote;
    omRefresh()}
  },700);
-};
-$('omstop').onclick=()=>fetch('/precache/cancel').catch(()=>{});
+}
+$('omstop').onclick=()=>fetch('/precache/cancel',{method:'POST'}).catch(()=>{});
 $('omdel').onclick=async()=>{
  const[z0,z1]=omRange();
  if(!confirm('Delete the saved tiles inside the frame at this level of detail? You can download them again later.'))return;
@@ -1270,7 +1288,32 @@ $('omz0').onchange=$('omz1').onchange=e=>{for(const r of document.querySelectorA
  if(+$('omz0').value>+$('omz1').value)(e.target===$('omz0')?$('omz1'):$('omz0')).value=e.target.value;omSync();omPlan()};
 $('omcov').onchange=drawCov;
 $('omextra').onchange=omPlan;
-$('nav').addEventListener('click',e=>{if(e.target.dataset.v==='maps'){omInit();setTimeout(()=>{if(om){om.invalidateSize();omRefresh()}},80)}});
+$('nav').addEventListener('click',e=>{if(e.target.dataset.v==='maps'){backupInfo();if(!job_running)fetch('/precache/status').then(r=>r.json()).then(j=>{if(j.running&&!job_running)omWatch()}).catch(()=>{});omInit();setTimeout(()=>{if(om){om.invalidateSize();omRefresh()}},80)}});
+// ---- Backup and restore of everything the hub has saved ----
+async function backupInfo(){
+ const r=await fetch('/backup/info').then(r=>r.json()).catch(()=>null);
+ if(!r||r.error)return;
+ $('bksize').textContent=`about ${fmtMB(r.bytes)} · ${r.parts.plans.files} flight plan${r.parts.plans.files===1?'':'s'}`;
+}
+$('bkput').onclick=()=>$('bkfile').click();
+$('bkfile').onchange=()=>{
+ const file=$('bkfile').files[0];$('bkfile').value='';
+ if(!file||!confirm(`Restore "${file.name}" (${fmtMB(file.size)}) onto this hub? Its saved maps, airspace, flight plans and settings are added to what is here.`))return;
+ const x=new XMLHttpRequest();x.open('POST','/backup/restore');x.setRequestHeader('X-Hub','1');x.setRequestHeader('Content-Type','application/x-tar');
+ const done=t=>{$('bkbarw').style.display='none';$('bkput').disabled=false;$('bkst').textContent=t;window.removeEventListener('beforeunload',stay)};
+ const stay=e=>{e.preventDefault();e.returnValue=''};
+ x.upload.onprogress=e=>{if(!e.lengthComputable)return;const p=Math.round(e.loaded/e.total*100);$('bkbar').style.width=p+'%';$('bkst').textContent=p<100?`Sending to the hub… ${p}%`:'Unpacking on the hub…'};
+ x.onerror=()=>done('The upload was interrupted, so nothing was restored. Check the connection to the hub and try again.');
+ x.onload=()=>{
+  let r;try{r=JSON.parse(x.responseText)}catch(e){r={error:'The hub did not accept it (HTTP '+x.status+')'}}
+  if(r.error)return done('Not restored: '+r.error+'.');
+  const a=r.added,n=(k,one,many)=>`${k.toLocaleString()} ${k===1?one:many}`;
+  done(`Restored ${n(a.maps,'map tile','map tiles')}, ${n(a.airspace,'airspace file','airspace files')}, ${n(a.plans,'flight plan','flight plans')}${a.settings?' and the settings':''}.`+(r.kept?` ${n(r.kept,'item was','items were')} already here and as new, so left alone.`:'')+(r.skipped?` ${n(r.skipped,'unrecognised file was','unrecognised files were')} ignored.`:''));
+  backupInfo();if(om)omRefresh();
+ };
+ $('bkput').disabled=true;$('bkbarw').style.display='';$('bkbar').style.width='0';$('bkst').textContent='Sending to the hub…';
+ window.addEventListener('beforeunload',stay);x.send(file);
+};
 // ---- A small spinner in the map's corner while map or airspace data is still loading (only if it takes a moment) ----
 let busyN=0,busyT=null,busyEl=null,busyShown=false;
 // The spinner is in two places that are always in view: a ring inside the Airspace button, and the map's top-right corner.
@@ -1312,7 +1355,8 @@ function limRefresh(lat,lon){
  if(LIM.busy||now-LIM.t<5000||(b&&lat>b.s+dl*.4&&lat<b.n-dl*.4&&lon>b.w+dn*.4&&lon<b.e-dn*.4))return;
  LIM.busy=true;LIM.t=now;const box={w:lon-dn,e:lon+dn,s:lat-dl,n:lat+dl};
  fetch(`/airspace?layers=uasfm,sites&w=${box.w}&s=${box.s}&e=${box.e}&n=${box.n}`).then(r=>r.json()).then(r=>{
-  LIM.busy=false;if(!r.layers)return;LIM.box=box;
+  LIM.busy=false;if(!r.layers)return;
+  if(!Object.values(r.layers).some(l=>l.errors?.length&&!l.features.length))LIM.box=box; // nothing to go on: ask again later
   for(const k of['uasfm','sites']){const l=r.layers[k];LIM.data[k]=l?l.features:[]}
  }).catch(()=>{LIM.busy=false});
 }
@@ -1369,6 +1413,8 @@ function asLabels(){
   L.marker([l.lat,l.lon],{pane:'ceil',interactive:false,keyboard:false,icon:L.divIcon({className:'ceil',html:'<span>'+l.text+'</span>',iconSize:[0,0]})}).addTo(AS.lbl);
  asHint()
 }
+let asLblT=null;
+function asLabelsSoon(){if(!asLblT)asLblT=setTimeout(()=>{asLblT=null;asLabels()},250)}
 // A short note on the map itself when something the user switched on is not showing, and why.
 function asHint(){
  const el=AS.hint;if(!el)return;let t='';const r=AS.status;
@@ -1391,7 +1437,7 @@ function asInit(){
  AS.hint=document.createElement('div');AS.hint.className='ashint';AS.hint.style.display='none';lm.getContainer().appendChild(AS.hint);
  const rend=L.canvas({pane:'airspace',padding:.4});lm.createPane('airspace').style.zIndex=350;
  for(const k of Object.keys(AS.layers))AS.grp[k]=L.geoJSON(null,{pane:'airspace',renderer:rend,style:asStyle,onEachFeature:(f,l)=>l.bindPopup(asPopup(f.properties))});
- lm.on('moveend',()=>{asSchedule(false);asLabels()});asUI();asApply()
+ lm.on('moveend',()=>{asSchedule(false);asLabelsSoon()});asUI();asApply()
 }
 let asCollapsed=false;try{asCollapsed=localStorage.getItem('asc')==='1'}catch(e){}
 function asCollapse(){ // the layer list and notes fold away, leaving just the title and its status line
@@ -1525,9 +1571,11 @@ document.addEventListener('click',e=>{
 });
 // ---- Stats, icons, battery cells, offline map download ----
 const MX={},St={odo:0,t0:null};let cells=0;
+const TRACK_MAX=6000;let trackVer=0,drawnVer=-1;
 function addP(la,lo){
- if(P.length){const[a,o]=P[P.length-1],d=Math.hypot((o-lo)*111320*Math.cos(la*Math.PI/180),(a-la)*111320);if(d>.5&&d<1000)St.odo+=d}
- if(!V.HEARTBEAT)St.t0=St.t0||Date.now();P.push([la,lo]);
+ if(P.length){const[a,o]=P[P.length-1],d=Math.hypot((o-lo)*111320*Math.cos(la*Math.PI/180),(a-la)*111320);if(d>.5&&d<1000)St.odo+=d;if(d<=.5){if(!V.HEARTBEAT)St.t0=St.t0||Date.now();return}} // standing still adds nothing to the track
+ if(!V.HEARTBEAT)St.t0=St.t0||Date.now();P.push([la,lo]);trackVer++;
+ if(P.length>TRACK_MAX){const n=TRACK_MAX/2;P.splice(0,n,...P.slice(0,n).filter((_,i)=>i%2===0))} // a long flight: thin the older half, keeping its shape
 }
 function upStats(){
  const vh=V.VFR_HUD?.f,gp=V.GLOBAL_POSITION_INT?.f,ss=V.SYS_STATUS?.f;
@@ -1582,13 +1630,17 @@ function renderExtra(){
  const S=[['Max ground speed',g('gs',v=>CV.spd(v).toFixed(0)),UN.spd()],['Max airspeed',g('as',v=>CV.spd(v).toFixed(0)),UN.spd()],['Max altitude',g('alt',v=>CV.len(v).toFixed(0)),UN.len()],
   ['Max climb',g('climb',v=>CV.vs(v).toFixed(imp()?0:1)),UN.vs()],['Total distance',dd[0],dd[1]],['Farthest from start',g('dist',v=>CV.len(v).toFixed(0)),UN.len()],
   ['Flight time',Math.floor(ft/60)+':'+String(Math.floor(ft%60)).padStart(2,'0'),'min:sec'],['Max current',g('cur',v=>v.toFixed(1)),'A'],['Lowest voltage',g('vmin',v=>v.toFixed(1)),'V']];
- $('stats').innerHTML=S.map(([k,v,u])=>tileHTML(k,v,u)).join('');
+ if(!editing||!$('stats').innerHTML)setHTML($('stats'),S.map(([k,v,u])=>tileHTML(k,v,u)).join(''));
 }
 $('cm').onclick=()=>{cells=Math.max(1,(cells||4)-1)};$('cp').onclick=()=>{cells=Math.min(14,(cells||4)+1)};
 // Demo mode runs on the hub: every screen connected to it sees the same simulated flight. The button asks the hub to start or stop it,
 // and the hub tells every screen (the 'demo' event below), so the button and the data change for everyone at once.
 let demo=false,demoPlace=null,demoPlaces=[];
-function resetData(){for(const k in V)delete V[k];for(const k in Z)delete Z[k];P.length=0;cells=0;St.odo=0;St.t0=null;for(const k in MX)delete MX[k];if(lm){lm.remove();lm=null}}
+function resetData(){Home=null;tail=null;St.t1=null;St.armed=false;trackVer++;
+ for(const k in SRC)delete SRC[k];for(const x of LOSS)x.s=-1;for(const k in U)delete U[k];
+ Object.assign(CR,{c:null,t:0,rate:0});Object.assign(CT,{n:-1,base:null,tgt:0});Object.assign(PX,{n:-1});
+ Object.assign(LIM,{box:null,data:{uasfm:[],sites:[]},t:0});ALT.over=false;
+ for(const k in V)delete V[k];for(const k in Z)delete Z[k];P.length=0;cells=0;St.odo=0;St.t0=null;for(const k in MX)delete MX[k];if(lm){lm.remove();lm=null}}
 function setDemo(on,place){
  const pid=place?place.id:null;
  if(on===demo&&(!on||pid===(demoPlace&&demoPlace.id)))return;

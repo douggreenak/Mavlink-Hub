@@ -35,7 +35,10 @@ test('only the downloaded app can update itself, and the reason says what to do 
   assert.match(U.installKind({ platform: 'darwin', serverDir: '/Users/x/hub', access: fine }).reason, /downloaded app/);
   assert.match(U.installKind({ platform: 'darwin', serverDir: '/private/var/folders/x/AppTranslocation/ABC/d/MAVLink Hub.app/Contents/Resources/app', access: fine }).reason, /Applications/);
   assert.match(U.installKind({ platform: 'darwin', serverDir: dir, access: deny }).reason, /cannot change/);
-  assert.match(U.installKind({ platform: 'linux', serverDir: '/x' }).reason, /Windows and Mac/);
+  assert.deepEqual(U.installKind({ platform: 'linux', serverDir: '/home/x/app', exists: yes, access: fine }), { kind: 'linux', dir: '/home/x/app' });
+  assert.match(U.installKind({ platform: 'linux', serverDir: '/x', exists: no }).reason, /source folder/);
+  assert.match(U.installKind({ platform: 'linux', serverDir: '/x', exists: yes, access: deny }).reason, /cannot change/);
+  assert.match(U.installKind({ platform: 'freebsd', serverDir: '/x' }).reason, /Windows, Mac and Linux/);
 });
 test('addresses that are not https are refused', async () => {
   await assert.rejects(U.readText('http://127.0.0.1:1/x'), /not https/);

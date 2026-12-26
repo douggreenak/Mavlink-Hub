@@ -170,14 +170,14 @@ test('/precache/plan validates input and counts what is missing', async () => {
 });
 
 test('/precache refuses plans over the limit', async () => {
-  const r = await getJSON('/precache?layer=street&w=-180&e=180&s=-85&n=85&z0=0&z1=3');
+  const r = await getJSON('/precache?layer=street&w=-180&e=180&s=-85&n=85&z0=0&z1=3', { method: 'POST' });
   assert.match(r.error, /85 tiles; the limit is 40/);
 });
 
 test('bulk download: runs, reports progress, refuses a second job, then shows up in summary and coverage', async () => {
-  const start = await getJSON('/precache?layer=street&w=-180&e=180&s=-85&n=85&z0=1&z1=1');
+  const start = await getJSON('/precache?layer=street&w=-180&e=180&s=-85&n=85&z0=1&z1=1', { method: 'POST' });
   assert.deepEqual(start, { total: 4 });
-  const second = await getJSON('/precache?layer=street&w=-180&e=180&s=-85&n=85&z0=0&z1=0');
+  const second = await getJSON('/precache?layer=street&w=-180&e=180&s=-85&n=85&z0=0&z1=0', { method: 'POST' });
   assert.equal(second.error, 'A map download is already running');
   await until(async () => !(await getJSON('/precache/status')).running);
   const st = await getJSON('/precache/status');
@@ -212,7 +212,7 @@ test('POST /cache/clear with an area removes just that area at those zooms', asy
   assert.deepEqual(await getJSON('/precache/plan?layer=street&w=-180&e=180&s=-85&n=85&z0=1&z1=1'), { total: 4, missing: 2, limit: 40 });
   assert.deepEqual(await getJSON('/cache/clear?layer=street&w=0&e=1&s=0&n=1&z0=9&z1=1', { method: 'POST' }), { error: 'Bad request' });
   // put them back for the tests that follow
-  await getJSON('/precache?layer=street&w=-180&e=180&s=-85&n=85&z0=1&z1=1');
+  await getJSON('/precache?layer=street&w=-180&e=180&s=-85&n=85&z0=1&z1=1', { method: 'POST' });
   await until(async () => !(await getJSON('/precache/status')).running);
 });
 
@@ -224,7 +224,7 @@ test('a download can also save the terrain for the area (zoom 9-12) and says wha
   assert.equal(plan.total, 1); assert.equal(plan.terrain.total, terrainN, 'every tile at zoom 9 to 12 that the area touches'); const have = S.listOf(S.ranges({ w: -147.8, e: -147.7, s: 64.8, n: 64.85 }, 9, 12)).filter(([z, x, y]) => fs.existsSync(S.tileFile('terrain', z, x, y))).length;
   assert.equal(plan.terrain.missing, terrainN - have, 'tiles saved earlier are not counted again');
   assert.equal(plan.airspace, undefined, 'airspace is switched off in the tests');
-  const start = await getJSON('/precache?layer=street&' + q + '&extras=terrain');
+  const start = await getJSON('/precache?layer=street&' + q + '&extras=terrain', { method: 'POST' });
   assert.equal(start.total, 1 + terrainN);
   await until(async () => !(await getJSON('/precache/status')).running);
   const st = await getJSON('/precache/status');
@@ -236,16 +236,16 @@ test('a download can also save the terrain for the area (zoom 9-12) and says wha
 
 test('bulk download counts failures and can be cancelled', async () => {
   // zoom 9 tiles all 404 at the origin: 1 tile, 1 failure
-  const one = await getJSON('/precache?layer=street&w=0.1&e=0.1&s=0.1&n=0.1&z0=9&z1=9');
+  const one = await getJSON('/precache?layer=street&w=0.1&e=0.1&s=0.1&n=0.1&z0=9&z1=9', { method: 'POST' });
   assert.equal(one.total, 1);
   await until(async () => !(await getJSON('/precache/status')).running);
   assert.equal((await getJSON('/precache/status')).failed, 1);
 
   // 16 new tiles at zoom 2 take >1.5 s because of the politeness delay; cancel partway
-  const big = await getJSON('/precache?layer=street&w=-180&e=180&s=-85&n=85&z0=2&z1=2');
+  const big = await getJSON('/precache?layer=street&w=-180&e=180&s=-85&n=85&z0=2&z1=2', { method: 'POST' });
   assert.equal(big.total, 16);
   await sleep(300);
-  assert.deepEqual(await getJSON('/precache/cancel'), { ok: true });
+  assert.deepEqual(await getJSON('/precache/cancel', { method: 'POST' }), { ok: true });
   await until(async () => !(await getJSON('/precache/status')).running);
   const st = await getJSON('/precache/status');
   assert.equal(st.cancel, true);
@@ -268,7 +268,7 @@ test('POST /cache/clear deletes one layer\'s saved tiles; GET is not a way to do
 });
 
 test('saved tiles are still there after the hub is stopped and started again', async () => {
-  assert.deepEqual(await getJSON('/precache?layer=street&w=-180&e=180&s=-85&n=85&z0=0&z1=0'), { total: 1 });
+  assert.deepEqual(await getJSON('/precache?layer=street&w=-180&e=180&s=-85&n=85&z0=0&z1=0', { method: 'POST' }), { total: 1 });
   await until(async () => !(await getJSON('/precache/status')).running);
   await hub.close();
   hub = await S.start({ udpPort: 0, webPort: 0, host: '127.0.0.1', migrate: false });

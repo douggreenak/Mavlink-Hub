@@ -9,12 +9,14 @@ FONT = "'Google Sans','Google Sans Text',Roboto,'Segoe UI','Helvetica Neue',Aria
 ICON = {  # Material Icons, 24 x 24
     'desktop_windows': 'M20 3H4c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h6v2H8v2h8v-2h-2v-2h6c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2',
     'laptop_mac': 'M20 18c1.1 0 1.99-.9 1.99-2L22 5c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v11c0 1.1.9 2 2 2H0c0 1.1.9 2 2 2h20c1.1 0 2-.9 2-2h-4zM4 5h16v11H4V5zm8 14c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1z',
+    'terminal': 'M20 4H4c-1.11 0-2 .9-2 2v12c0 1.1.89 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.89-2-2-2zm0 14H4V8h16v10zm-2-1h-6v-2h6v2zM7.5 17l-1.41-1.41L8.67 13l-2.59-2.59L7.5 9l4 4-4 4z',
     'download': 'M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z',
 }
 # Material 3 tonal palettes
 BUTTONS = {
     'download-windows': dict(label='Windows', icon='desktop_windows', primary='#0B57D0', container='#D3E3FD', on='#041E49', outline='#A8C7FA', sub='#0B3A8F'),
     'download-mac': dict(label='Mac', icon='laptop_mac', primary='#6750A4', container='#EADDFF', on='#21005D', outline='#CFBCFF', sub='#4F378B'),
+    'download-linux': dict(label='Linux', icon='terminal', primary='#146C2E', container='#C4EED0', on='#072711', outline='#8FD5A5', sub='#0F5223'),
 }
 
 def svg(b):

@@ -89,6 +89,9 @@ if (typeof document === 'undefined') return;
 const plan = { home: null, wps: [], rth: true };
 const opt = { alt: 100, clear: 30, speed: 18, img: 'sat', drag: 'move' };
 try { const s = JSON.parse(localStorage.getItem('plan') || '{}'); if (s.plan) Object.assign(plan, s.plan); if (s.opt) Object.assign(opt, s.opt); if (s.doc) Object.assign(doc, s.doc); } catch (e) {}
+// a damaged saved route must not take the whole tab down with it
+if (!Array.isArray(plan.wps) || !plan.wps.every((w) => w && Number.isFinite(w.lat) && Number.isFinite(w.lon) && Number.isFinite(w.alt))) plan.wps = [];
+if (plan.home && !(Number.isFinite(plan.home.lat) && Number.isFinite(plan.home.lon))) plan.home = null;
 const undo = [];
 // Which saved plan on the hub this route came from: its name, version stamp, and the route as it was saved.
 const doc = { name: '', id: '', base: 0, snap: '' };
@@ -514,7 +517,7 @@ function drawList() {
       `<td><button data-a="ins" title="Insert a waypoint before this one">+</button><button data-a="up" title="Fly earlier"${i ? '' : ' disabled'}>↑</button><button data-a="down" title="Fly later"${i < plan.wps.length - 1 ? '' : ' disabled'}>↓</button><button data-a="del" title="Delete">✕</button></td></tr>`;
   });
   if (res.legs.length && plan.rth) { const l = res.legs.at(-1); h += `<tr><td>↩</td><td>Return</td><td>–</td><td>${d(l.len)}</td><td>${Math.round(l.bearing) % 360}°</td><td><span class="pill ${l.status}">${LABEL[l.status]}</span></td><td></td></tr>`; }
-  $('planrows').innerHTML = h || '<tr><td colspan="7" class="mute">Click the map or the 3D view. The first click sets the launch point; each one after that adds a waypoint.</td></tr>';
+  setHTML($('planrows'), h || '<tr><td colspan="7" class="mute">Click the map or the 3D view. The first click sets the launch point; each one after that adds a waypoint.</td></tr>');
 }
 
 // ---- Buttons, pointer handling and the frame loop ----

@@ -6,8 +6,8 @@ const http = require('node:http'), fs = require('node:fs'), os = require('node:o
 
 let origin, hub, base, S;
 const agent = new http.Agent({ keepAlive: false });
-const getJSON = (p) => new Promise((resolve, reject) => {
-  http.get(base + p, { agent }, (res) => { let b = ''; res.on('data', (c) => (b += c)); res.on('end', () => resolve(JSON.parse(b))); }).on('error', reject);
+const getJSON = (p, { method = 'GET' } = {}) => new Promise((resolve, reject) => {
+  http.request(base + p, { agent, method }, (res) => { let b = ''; res.on('data', (c) => (b += c)); res.on('end', () => resolve(JSON.parse(b))); }).on('error', reject).end();
 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -28,10 +28,10 @@ test('MAX_TILES=0 reports no limit and accepts a plan far above the default cap'
   const plan = await getJSON('/precache/plan?layer=street&w=-180&e=180&s=-85&n=85&z0=0&z1=5');
   assert.equal(plan.limit, 0);
   assert.equal(plan.total, 1 + 4 + 16 + 64 + 256 + 1024);
-  const job = await getJSON('/precache?layer=street&w=-180&e=180&s=-85&n=85&z0=0&z1=5');
+  const job = await getJSON('/precache?layer=street&w=-180&e=180&s=-85&n=85&z0=0&z1=5', { method: 'POST' });
   assert.deepEqual(job, { total: 1365 });
   await sleep(200);
-  await getJSON('/precache/cancel');
+  await getJSON('/precache/cancel', { method: 'POST' });
   const t = Date.now();
   while ((await getJSON('/precache/status')).running) { if (Date.now() - t > 5000) throw new Error('did not stop'); await sleep(25); }
   assert.ok((await getJSON('/precache/status')).done >= 1);

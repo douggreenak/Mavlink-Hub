@@ -1,0 +1,31 @@
+#!/bin/sh
+# MAVLink Hub for Linux.
+#   mavlink-hub              start the hub (if it is not running) and open its control window
+#   mavlink-hub --server     run the hub in this terminal, with no window (headless computers, services)
+#   mavlink-hub --uninstall  remove the program; saved maps, flight plans and settings are kept
+HERE=$(dirname "$(readlink -f "$0")")
+NODE="$HERE/runtime/node"
+[ -x "$NODE" ] || NODE=$(command -v node || true)
+
+# A message the person can see even when started from the applications menu.
+show() {
+  printf '%s\n' "$1" >&2
+  [ -n "${MAVLINK_HUB_NO_DIALOG:-}" ] && return
+  if command -v zenity >/dev/null 2>&1; then zenity --error --no-markup --title='MAVLink Hub' --text="$1" 2>/dev/null
+  elif command -v kdialog >/dev/null 2>&1; then kdialog --title 'MAVLink Hub' --error "$1" 2>/dev/null
+  elif command -v notify-send >/dev/null 2>&1; then notify-send 'MAVLink Hub' "$1"; fi
+}
+
+if [ "${1:-}" = --uninstall ]; then
+  [ -f "$HERE/server.js" ] && [ -f "$HERE/runtime/node" ] || { echo 'This copy was not installed by the installer; just delete its folder.' >&2; exit 1; }
+  rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/applications/mavlink-hub.desktop" "$HOME/.local/bin/mavlink-hub"
+  DESK="$(command -v xdg-user-dir >/dev/null 2>&1 && xdg-user-dir DESKTOP || true)"
+  [ -n "$DESK" ] && [ "$DESK" != "$HOME" ] && rm -f "$DESK/mavlink-hub.desktop"
+  rm -rf "$HERE"
+  echo 'MAVLink Hub was removed. Saved maps, flight plans and settings are still in ~/.local/share/mavlink-hub'
+  exit 0
+fi
+if [ -z "$NODE" ]; then show 'Node.js is not installed. Get it from https://nodejs.org, or use the MAVLink Hub installer, which includes it.'; exit 1; fi
+cd "$HERE" || exit 1
+if [ "${1:-}" = --server ]; then exec "$NODE" "$HERE/server.js"; fi
+if ! OUT=$("$NODE" "$HERE/launcher.js" 2>&1); then show "$OUT"; exit 1; fi

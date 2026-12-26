@@ -25,7 +25,12 @@ function browserCandidates(platform = process.platform, env = process.env, home 
     const apps = ['Google Chrome', 'Microsoft Edge', 'Brave Browser', 'Chromium'];
     return apps.flatMap((a) => [`/Applications/${a}.app/Contents/MacOS/${a}`, path.join(home, `Applications/${a}.app/Contents/MacOS/${a}`)]);
   }
-  return ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge', 'brave-browser'].map((b) => '/usr/bin/' + b);
+  return ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge', 'brave-browser'].map((b) => '/usr/bin/' + b).concat('/snap/bin/chromium');
+}
+// A Chromium installed as a snap (Ubuntu's default) may not write to hidden folders, so its window profile goes in its own area.
+function profileDir(browser, dataDir, platform = process.platform, exists = fs.existsSync, home = os.homedir()) {
+  const snap = platform === 'linux' && (browser.startsWith('/snap/') || (/\/chromium(-browser)?$/.test(browser) && exists('/snap/bin/chromium')));
+  return snap ? path.posix.join(home, 'snap/chromium/common/mavlink-hub-profile') : path.join(dataDir, 'launcher-profile');
 }
 const findBrowser = (platform, env, exists = fs.existsSync, home) => browserCandidates(platform, env, home).find((p) => exists(p)) || null;
 
@@ -40,7 +45,7 @@ function openWindow(url, dataDir) {
   if (process.env.LAUNCHER_NO_WINDOW) return;          // for tests and headless machines
   const browser = findBrowser();
   if (!browser) return openDefault(url);
-  const c = spawn(browser, appArgs(url, path.join(dataDir, 'launcher-profile')), { detached: true, stdio: 'ignore' });
+  const c = spawn(browser, appArgs(url, profileDir(browser, dataDir)), { detached: true, stdio: 'ignore' });
   c.on('error', () => openDefault(url)); c.unref();
 }
 
@@ -67,7 +72,9 @@ async function main() {
   const port = +process.env.WEB_PORT || 8080, url = `http://localhost:${port}/launcher`, dataDir = S.DATA_DIR;
   fs.mkdirSync(dataDir, { recursive: true });
   if (await hubRunning(port)) { openWindow(url, dataDir); console.log('HUB_PORT=' + port); return 0; }
-  const logFile = path.join(dataDir, 'hub.log'), fd = fs.openSync(logFile, 'w');
+  const logFile = path.join(dataDir, 'hub.log');
+  try { fs.renameSync(logFile, logFile + '.old'); } catch (e) { /* first start */ }   // keep the last run's log: it may say why it stopped
+  const fd = fs.openSync(logFile, 'w');
   const child = spawn(process.execPath, [path.join(HERE, 'server.js')], { cwd: HERE, detached: true, stdio: ['ignore', fd, fd], windowsHide: true, env: { ...process.env, HUB_LOG: logFile } });
   let exited = false; child.on('exit', () => { exited = true; }); child.on('error', () => { exited = true; });
   for (let i = 0; i < 225; i++) {                              // up to about 45 s: a first start on a fresh PC can be slow while antivirus checks node
@@ -82,4 +89,4 @@ async function main() {
 }
 
 if (require.main === module) main().then((code) => process.exit(code), (e) => { console.error('The launcher hit a problem: ' + e.message); process.exit(1); });
-module.exports = { browserCandidates, findBrowser, appArgs, hubRunning, explainFailure, main };
+module.exports = { profileDir, browserCandidates, findBrowser, appArgs, hubRunning, explainFailure, main };

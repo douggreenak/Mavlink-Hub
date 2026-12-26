@@ -15,12 +15,13 @@ test('Node download helpers: checksum list, LTS choice, archive names', () => {
   assert.deepEqual(B.parseShasums(`${hash}  node-v1-win-x64.zip\n${'b'.repeat(64)} *node-v1-darwin-arm64.tar.gz\njunk line\n`), { 'node-v1-win-x64.zip': hash, 'node-v1-darwin-arm64.tar.gz': 'b'.repeat(64) });
   assert.equal(B.pickLts([{ version: 'v27.0.0', lts: false }, { version: 'v26.13.0', lts: 'Lithium' }, { version: 'v24.1.0', lts: 'Krypton' }]), 'v26.13.0');
   assert.throws(() => B.pickLts([{ version: 'v27.0.0', lts: false }]), /no LTS/);
-  assert.deepEqual(B.nodeFiles('v26.13.0'), { windows: 'node-v26.13.0-win-x64.zip', 'mac-arm64': 'node-v26.13.0-darwin-arm64.tar.gz', 'mac-x64': 'node-v26.13.0-darwin-x64.tar.gz' });
+  assert.deepEqual(B.nodeFiles('v26.13.0'), { windows: 'node-v26.13.0-win-x64.zip', 'mac-arm64': 'node-v26.13.0-darwin-arm64.tar.gz', 'mac-x64': 'node-v26.13.0-darwin-x64.tar.gz',
+    'linux-arm64': 'node-v26.13.0-linux-arm64.tar.gz', 'linux-x64': 'node-v26.13.0-linux-x64.tar.gz' });
   assert.equal(B.sha256(Buffer.from('abc')), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
 });
 
 const MAC_APP = B.MAC_APP, MAC_RES = B.MAC_RES;
-const CORE = ['server.js', 'airspace.js', 'updater.js', 'launcher.js', 'launcher-api.js', 'launcher.html', 'index.html', 'plan.js', 'plan-store.js', 'package.json', 'hub.env.example', 'vendor/leaflet.js', 'vendor/qrcode.js', 'assets/icon.png', 'sim/inav-sim.js', 'sim/mavlink.js'];
+const CORE = ['server.js', 'airspace.js', 'updater.js', 'launcher.js', 'launcher-api.js', 'launcher.html', 'index.html', 'plan.js', 'plan-store.js', 'backup.js', 'package.json', 'hub.env.example', 'vendor/leaflet.js', 'vendor/qrcode.js', 'assets/icon.png', 'sim/inav-sim.js', 'sim/mavlink.js'];
 const STRAY = (f) => /(^|\/)(test|docs|tools|\.git|\.github|\.claude|dist|node_modules)\//.test(f) || /\.test\.js$|README\.md$|\.DS_Store/.test(f);
 
 test('each package holds the app and its own launchers, and nothing else (no tests, docs, build tools or other system\'s files)', () => {
@@ -242,7 +243,7 @@ test('the Windows installer script: per-user, shortcuts that start the launcher 
 
 test('a release has one download per system, and the in-app updater downloads those same files', () => {
   const U = require('../updater.js'), wf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
-  assert.deepEqual(U.ASSET, { win32: 'MAVLink-Hub-Setup.exe', darwin: 'MAVLink-Hub.dmg' });
+  assert.deepEqual(U.ASSET, { win32: 'MAVLink-Hub-Setup.exe', darwin: 'MAVLink-Hub.dmg', linux: 'MAVLink-Hub-Linux.run' });
   const files = wf.match(/gh release create[\s\S]*?--title/)[0];
   for (const f of ['MAVLink-Hub-Setup.exe', 'MAVLink-Hub.dmg', 'SHA256SUMS.txt']) assert.ok(files.includes(f), f + ' is attached to the release');
   assert.ok(!/\.zip/.test(files), 'no second (ZIP) download per system');
