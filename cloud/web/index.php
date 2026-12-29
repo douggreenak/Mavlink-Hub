@@ -75,6 +75,8 @@ if (str_starts_with($path, '/hub/')) {
   if (!password_verify((string) ($_SERVER['HTTP_X_HUB_KEY'] ?? ''), $config['hub_key_hash'])) send(401, ['error' => 'The cloud did not accept this hub key']);
   if ($path === '/hub/plans') send(200, ['plans' => list_plans()]);
   if ($path === '/hub/plan') { $id = (string) ($_GET['id'] ?? ''); $p = read_plan($id); $p ? send(200, ['id' => $id] + $p) : send(404, ['error' => 'That plan is no longer in the cloud']); }
+  // for cloud/password.sh: only the owner's reveal key can open this
+  if ($path === '/hub/sealed') { $c = is_file("$private/password.json") ? json_decode((string) file_get_contents("$private/password.json"), true) : null; send(200, ['changed' => $c !== null, 'sealed' => $c['sealed'] ?? null]); }
   send(404, ['error' => 'No such page']);
 }
 

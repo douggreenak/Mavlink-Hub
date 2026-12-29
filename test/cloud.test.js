@@ -149,6 +149,17 @@ test('the cloud site: sign in, save a plan, and a hub downloads it', { skip: !ha
   const crypto = require('crypto');
   assert.strictEqual(crypto.privateDecrypt({ key: pair.privateKey, oaepHash: 'sha1' }, Buffer.from(sealed, 'base64')).toString(), 'a brand new password');
 
+  assert.deepStrictEqual(await (await fetch(base + '/hub/sealed', { headers: { 'X-Hub-Key': key } })).json(), { changed: true, sealed });
+  assert.strictEqual((await fetch(base + '/hub/sealed')).status, 401);
+
+  // the reveal command, against this site
+  const creds = path.join(dir, 'credentials.md'), keyFile = path.join(dir, 'reveal.pem');
+  fs.writeFileSync(creds, `## MAVLink Hub cloud\nurl: ${base}\npassword: ${password}\nhub_key: ${key}\n`);
+  fs.writeFileSync(keyFile, pair.privateKey);
+  const shown = await new Promise((r, no) => require('child_process').execFile('bash', [path.join(ROOT, 'cloud', 'password.sh')], { env: { ...process.env, CREDS: creds, REVEAL_KEY: keyFile } }, (e, out) => (e ? no(e) : r(out))));
+  assert.strictEqual(shown.trim(), 'a brand new password');
+  assert.match(fs.readFileSync(creds, 'utf8'), /^password: a brand new password$/m);
+
   for (let i = 0; i < 10; i++) await fetch(base + '/login', { method: 'POST', body: new URLSearchParams({ password: 'no' }) });
   assert.match(await (await signIn('a brand new password')).text(), /Too many tries/);
 });
