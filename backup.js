@@ -160,6 +160,11 @@ function createBackup({ dataDir, version }) {
         const read = async (f) => { try { const p = JSON.parse(await fsp.readFile(f, 'utf8')); return typeof p.name === 'string' && Array.isArray(p.wps) ? p : null; } catch (e) { return null; } };
         const mine = await read(from), theirs = old && await read(to);
         if (!mine || (theirs && theirs.updated >= mine.updated)) { kept++; continue; }
+        if (theirs) { // the version being replaced can still be brought back from the planner
+          const trash = path.join(dataDir, 'plans', 'trash'), id = path.basename(name, '.json');
+          await fsp.mkdir(trash, { recursive: true });
+          await fsp.writeFile(path.join(trash, `${id}-${Math.floor(theirs.updated) || 0}.json`), JSON.stringify({ ...theirs, binned: Date.now(), why: 'replaced' }));
+        }
       } else if (old && Math.floor(old.mtimeMs / 1000) >= mtime / 1000) { kept++; continue; }
       const dir = path.dirname(to);
       if (!made.has(dir)) { await fsp.mkdir(dir, { recursive: true }); made.add(dir); }

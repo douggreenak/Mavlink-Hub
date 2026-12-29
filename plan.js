@@ -24,10 +24,13 @@ try { const s = JSON.parse(localStorage.getItem('plan') || '{}'); if (s.plan) Ob
 if (!Array.isArray(plan.wps) || !plan.wps.every((w) => w && Number.isFinite(w.lat) && Number.isFinite(w.lon) && Number.isFinite(w.alt))) plan.wps = [];
 if (plan.home && !(Number.isFinite(plan.home.lat) && Number.isFinite(plan.home.lon))) plan.home = null;
 plan.end = C.cleanEnd(plan.end);
+for (const [k, lo, hi, def] of [['alt', 5, 6000, 100], ['clear', 0, 1000, 30], ['speed', 1, 150, 18], ['bank', 5, 60, 35], ['loiter', 20, 1000, 75], ['climb', 3, 60, 20], ['windFrom', 0, 360, 0], ['wind', 0, 100, 0], ['endure', 0, 1000, 0]])
+  opt[k] = Number.isFinite(opt[k]) ? Math.min(hi, Math.max(lo, opt[k])) : def;
+if (typeof doc.name !== 'string' || typeof doc.id !== 'string' || typeof doc.want !== 'string' || !Number.isFinite(doc.base)) Object.assign(doc, { name: '', id: '', base: 0, snap: '', want: '' });
 const undo = [], redo = [];
 let redoFor = '';           // the route that the redo steps follow on from
 const picked = new Set();   // waypoints selected together (the objects themselves, so they stay selected when reordered)
-let saved = [];             // the hub's list of saved plans
+let saved = [], binned = []; // the hub's list of saved plans, and of deleted or replaced ones
 let choosing = true;        // the list of plans is showing, not a plan
 let fitNext = false;        // frame the route once the views are on screen
 let sel = -1;               // selected waypoint, -2 = the launch point, -3 = the end point
@@ -59,7 +62,8 @@ function setOrigin(lat, lon) {
   org = { lat, lon }; cam.tx = cam.tz = 0;
   if (mid) [mesh.cx, mesh.cz] = toW(mid.lat, mid.lon); mesh.key = ''; dirtyAll = true;
 }
-function wsize() { const e = $('plan3d'); return [e.clientWidth, e.clientHeight]; }
+let viewSize = [0, 0];     // measured once a frame: asking the page for it forces a layout, and drawing asks for every point
+const wsize = () => viewSize;
 
 function updateCamera() {
   const cp = Math.cos(cam.pit), sp = Math.sin(cam.pit);
@@ -393,20 +397,56 @@ async function refreshCloud(ask) {
   const v = await hub('/cloud?refresh'); if (v.enabled !== undefined) drawCloud(v);
 }
 // Save the map tiles, terrain, buildings and airspace around a route, using the hub's ordinary offline download.
-async function saveMaps(p) {
-  const pts = [p.home, ...p.wps, C.endOf(p)].filter(Boolean);
+const routePoints = (p) => [p.home, ...p.wps, C.endOf(p)].filter(Boolean);
+function areaQuery(p, layer) {
+  const pts = routePoints(p);
   if (!pts.length) return '';
   const lats = pts.map((q) => q.lat), lons = pts.map((q) => q.lon), pad = 0.015, wide = pad / Math.max(0.2, Math.cos(lats[0] * RAD));
-  const area = `layer=sat&w=${Math.min(...lons) - wide}&s=${Math.min(...lats) - pad}&e=${Math.max(...lons) + wide}&n=${Math.max(...lats) + pad}&z0=10&extras=terrain,airspace,buildings`;
+  const f = (v) => v.toFixed(3);
+  return `layer=${layer}&w=${f(Math.min(...lons) - wide)}&s=${f(Math.min(...lats) - pad)}&e=${f(Math.max(...lons) + wide)}&n=${f(Math.max(...lats) + pad)}&z0=8&extras=terrain,airspace,buildings`;
+}
+async function saveMaps(p, say_, layer = 'sat') {
+  const area = areaQuery(p, layer);
+  if (!area) return '';
   let r; // less close-up detail for a route too big for one download
   for (let z1 = 16; z1 >= 12; z1--) { r = await hub('/precache?' + area + '&z1=' + z1, {}); if (!/limit is/.test(r.error || '')) break; }
-  if (r.error) return 'Maps not saved: ' + r.error + '. Use the Offline tab for this area.';
-  for (;;) {
+  if (r.error) return 'Maps not saved: ' + r.error.replace(/\.$/, '') + '. Use the Offline tab for this area';
+  for (let lost = 0; ;) {
     await new Promise((done) => setTimeout(done, 1500));
     const st = await hub('/precache/status');
-    if (!st.running) return st.failed ? `${st.failed} map files could not be saved` : '';
-    $('cloudmsg').textContent = `Saving maps for “${p.name}”: ${st.done} of ${st.total}`; $('cloudmsg').style.display = '';
+    if (st.running === undefined) { if (++lost > 5) return 'Lost the connection to the hub while saving maps'; continue; }
+    lost = 0;
+    if (!st.running) return st.cancel ? 'Saving the maps was stopped' : st.failed ? `${st.failed} map files could not be saved. Is the hub computer online?` : '';
+    say_(st.done, st.total);
   }
+}
+const imagery = () => (opt.img === 'sat' ? 'sat' : 'street');
+// Whether what the route on screen needs is already on the hub, said on the button that saves it.
+let offKey = '', offTimer = 0, offSaving = false;
+function checkOffline(again) {
+  const b = $('planoffline');
+  if (window.CLOUD || offSaving) return;
+  const area = areaQuery(plan, imagery());
+  b.style.display = area ? '' : 'none';
+  if (again) offKey = '';
+  if (!area || area === offKey) return;
+  offKey = area; b.textContent = 'Save maps for offline'; b.disabled = false; b.classList.remove('done');
+  clearTimeout(offTimer);
+  offTimer = setTimeout(async () => {
+    let r;
+    for (let z1 = 16; z1 >= 12; z1--) { r = await hub('/precache/plan?' + area + '&z1=' + z1); if (!(r.limit > 0 && r.total > r.limit)) break; }
+    if (area !== offKey || offSaving) return;
+    const saved = r.missing === 0 && (!r.terrain || r.terrain.missing === 0);
+    b.textContent = saved ? '✓ Maps saved for offline' : 'Save maps for offline';
+    b.classList.toggle('done', saved); b.disabled = saved;
+  }, 800);
+}
+async function saveOffline() {
+  if (offSaving) return;
+  const b = $('planoffline'); offSaving = true; b.disabled = true; b.textContent = 'Saving maps…';
+  const why = await saveMaps(plan, (n, of) => { b.textContent = `Saving maps: ${n} of ${of}`; }, imagery());
+  offSaving = false; checkOffline(true);
+  say(why || 'Maps, terrain and airspace for this route are saved on the hub. It works without internet now.', 8000);
 }
 async function fetchCloud(ids) {
   if (cloudBusy) return;
@@ -418,7 +458,7 @@ async function fetchCloud(ids) {
     if (r.status !== 200) { if (!r.differs) notes.push(r.error || 'A plan could not be downloaded'); continue; }
     got++;
     if (doc.id === r.id && !unsaved() && !choosing) await openPlan(r.id); // the one on screen: show the new version
-    if ($('cloudmaps').checked) { const why = await saveMaps(r); if (why) notes.push(why); }
+    if ($('cloudmaps').checked) { const why = await saveMaps(r, (n, of) => { $('cloudmsg').textContent = `Saving maps for “${r.name}”: ${n} of ${of}`; $('cloudmsg').style.display = ''; }); if (why) notes.push(why); }
   }
   cloudBusy = false;
   await refreshSaved(); await refreshCloud(false);
@@ -440,8 +480,25 @@ async function hub(url, body) {
 async function refreshSaved() {
   const r = await hub('/plans');
   if (!r.plans) { if (!saved.length) $('pickcount').textContent = r.error || ''; return; }
-  saved = r.plans; if ($('plandir')) $('plandir').textContent = 'Saved plans are files on the hub computer, in ' + r.dir + '.';
+  saved = r.plans; binned = r.trash || []; if ($('plandir')) $('plandir').textContent = 'Saved plans are files on the hub computer, in ' + r.dir + '.';
   drawPicker();
+  followElsewhere();
+}
+// The plan on screen was changed on another screen and there is nothing here to lose: show the new version.
+const handsOn = () => pmDragging || profDrag != null || !!dialDrag || sliding || !!sim;
+async function followElsewhere() {
+  const stale = () => !choosing && !handsOn() && !saving && !unsaved() && !!doc.id && saved.some((p) => p.id === doc.id && p.updated > doc.base);
+  if (!stale()) return;
+  const r = await hub('/plans?id=' + doc.id);
+  if (r.status !== 200 || r.id !== doc.id || !stale()) return;
+  load(routeOf(r), { name: r.name, id: r.id, base: r.updated });
+  say('Updated with changes made on another screen', 5000);
+}
+const routeOf = (r) => ({ home: r.home, wps: r.wps, end: C.cleanEnd(r.end), rth: r.rth, land: !!r.land, laps: r.laps ?? 1, smooth: !!r.smooth });
+async function restorePlan(key) {
+  const r = await hub('/plans/restore', { key });
+  say(r.status === 200 ? `Restored as “${r.name}”` : r.error || 'Could not restore it', 6000);
+  refreshSaved();
 }
 function drawState() {
   $('planstate').textContent = !planName() ? (hasRoute() ? 'Not saved: give it a name' : '') : saving ? 'Saving…' : saveError ? saveError
@@ -465,8 +522,9 @@ async function save(ask) {
   try {
     let r = await hub('/plans', body);
     if (r.status === 409 && r.updated && ask && confirm(`"${r.name}" is already saved ${WHERE} (${new Date(r.updated).toLocaleString()}). Replace it?`)) r = await hub('/plans', { ...body, overwrite: true });
+    if (r.status === 409 && r.gone && ask) r = await hub('/plans', { ...body, overwrite: true });   // pressing Save brings it back
     if (r.status !== 200) {
-      saveError = r.status === 409 && r.updated ? (renamed ? 'Not saved: another plan has that name' : 'Not saved: changed somewhere else. Press Save to choose') : 'Not saved. ' + (r.error || 'It was not accepted');
+      saveError = r.status === 409 && r.gone ? 'Not saved: deleted somewhere else. Press Save to keep it' : r.status === 409 && r.updated ? (renamed ? 'Not saved: another plan has that name' : 'Not saved: changed somewhere else. Press Save to choose') : 'Not saved. ' + (r.error || 'It was not accepted');
       if (!r.status || r.status >= 500) autosaveSoon(10000); // no connection: try again
       return false;
     }
@@ -476,7 +534,7 @@ async function save(ask) {
     // renamed: the copy under the old name goes, unless someone else has changed it since
     if (old.id && old.id !== r.id) {
       const list = await hub('/plans');
-      if (list.plans?.some((p) => p.id === old.id && p.updated === old.base)) await hub('/plans/delete', { id: old.id });
+      if (list.plans?.some((p) => p.id === old.id && p.updated === old.base)) await hub('/plans/delete', { id: old.id, renamed: true });
     }
     try { localStorage.setItem('plan', JSON.stringify({ plan, opt, doc })); } catch (e) {}
     refreshSaved();
@@ -518,7 +576,7 @@ async function openPlan(id) {
   if (id !== doc.id && !(await mayLeave())) return;
   const r = await hub('/plans?id=' + id);
   if (r.status !== 200) { say(r.error || 'Could not open it', 8000); return refreshSaved(); }
-  load({ home: r.home, wps: r.wps, end: C.cleanEnd(r.end), rth: r.rth, land: !!r.land, laps: r.laps ?? 1, smooth: !!r.smooth }, { name: r.name, id: r.id, base: r.updated });
+  load(routeOf(r), { name: r.name, id: r.id, base: r.updated });
   showPicker(false); fitNext = true;
 }
 async function newPlan(name) {
@@ -537,7 +595,7 @@ async function copyPlan(id) {
 }
 async function deletePlan(id) {
   const p = saved.find((x) => x.id === id);
-  if (!p || !confirm(window.CLOUD ? `Delete "${p.name}" from the cloud?` : `Delete "${p.name}" from the hub? Every screen loses it.`)) return;
+  if (!p || !confirm((window.CLOUD ? `Delete "${p.name}" from the cloud?` : `Delete "${p.name}" from the hub, for every screen?`) + ' You can restore it from the bottom of the list.')) return;
   if (doc.id === p.id) clearTimeout(saveTimer);
   while (saving) await saving;
   const r = await hub('/plans/delete', { id: p.id });
@@ -554,6 +612,8 @@ function drawPicker() {
   setHTML($('picklist'), (draft ? row('', planName() || 'Route without a name', `${plan.wps.length} waypoints · not saved yet. Open it to carry on`, '') : '') +
     saved.map((p) => row(p.id, p.name, `${p.waypoints} waypoint${p.waypoints === 1 ? '' : 's'} · changed ${new Date(p.updated).toLocaleString()}${p.id === doc.id && unsaved() ? ' · has changes not saved yet' : ''}`,
       `<button class="chip" data-a="copy">Copy</button><button class="chip" data-a="del">Delete</button>`)).join('') || '<li class="mute small">No saved plans yet. Make your first one above.</li>');
+  $('picktrash').style.display = binned.length ? '' : 'none';
+  setHTML($('trashlist'), binned.map((p) => `<li data-key="${p.key}"><span class="open"><b>${esc(p.name)}</b><span>${p.why} ${new Date(p.when).toLocaleString()} · ${p.waypoints} waypoint${p.waypoints === 1 ? '' : 's'}</span></span><button class="chip">Restore</button></li>`).join(''));
 }
 function showPicker(on) {
   choosing = on; $('plan').classList.toggle('choosing', on); closeMenu(); help(false);
@@ -572,6 +632,10 @@ function initPicker() {
   $('planname').addEventListener('keydown', (e) => { if (e.key === 'Enter') { commitName(); e.target.blur(); } });
   $('plansave').onclick = savePlan;
   $('planname').value = planName();
+  $('trashlist').onclick = (e) => { const b = e.target.closest('button'); if (b) restorePlan(b.closest('li').dataset.key); };
+  $('planoffline').onclick = saveOffline;
+  // leaving the tab saves at once; coming back looks for changes made elsewhere
+  document.addEventListener('visibilitychange', () => { if (document.hidden) autosaveSoon(0); else { refreshSaved(); checkOffline(true); } });
   autosaveSoon(); // changes from before a reload
   drawPicker(); refreshSaved(); refreshCloud(true);
 }
@@ -616,7 +680,8 @@ function mapRefresh() {
     if (pmTiles) { pm.removeLayer(pmTiles); pm.removeLayer(pmUnder); }
     // shows through, blurred, while the sharp tiles for a new zoom are still on their way
     pmUnder = L.tileLayer('/tiles/' + (opt.img === 'sat' ? 'sat' : 'street') + '/{z}/{x}/{y}', { maxZoom: 19, maxNativeZoom: 8, keepBuffer: 4, zIndex: 0 }).addTo(pm);
-    pmTiles = L.tileLayer('/tiles/' + (opt.img === 'sat' ? 'sat' : 'street') + '/{z}/{x}/{y}', { maxZoom: 19, zIndex: 1, keepBuffer: 4, attribution: opt.img === 'sat' ? 'Tiles © Esri' : '© OpenStreetMap' }).addTo(pm);
+    pmTiles = L.tileLayer('/tiles/' + (opt.img === 'sat' ? 'sat' : 'street') + '/{z}/{x}/{y}', { maxZoom: 19, zIndex: 1, keepBuffer: 4, attribution: opt.img === 'sat' ? 'Tiles © Esri' : '© OpenStreetMap' });
+    softTiles(pmTiles).addTo(pm);
     $('planmap').classList.toggle('street', opt.img !== 'sat');
   }
   const look = JSON.stringify([plan, sel, selection(), res.legs.map((l) => l.status), airHits.map((h) => h.text)]);
@@ -706,7 +771,12 @@ function drawProfile() {
     }
     run = [];
   };
-  for (const s of all) if (s.ground == null) flush(); else run.push(s);
+  let column = null;
+  for (const s of all) {
+    if (s.ground == null) { flush(); column = null; continue; }
+    const at = Math.round(X(s.d));
+    if (at !== column) { run.push(s); column = at; } else if (s.ground > run.at(-1).ground) run[run.length - 1] = s;
+  }
   flush();
   g.lineWidth = 3; g.lineCap = 'round';
   for (const leg of res.legs) { g.strokeStyle = leg.status === 'ok' ? '#2F80ED' : COLOUR[leg.status]; g.beginPath(); g.moveTo(X(leg.start), Y(leg.a.alt)); g.lineTo(X(leg.start + leg.len), Y(leg.b.alt)); g.stroke(); }
@@ -1536,7 +1606,7 @@ function initControls() {
   c.addEventListener('pointerup', stop); c.addEventListener('pointercancel', stop);
 }
 
-let fitted = '';
+let fitted = '', lastWant = 0;
 let started = false, failed = '', demSeen = -1, shown = '', lastDem = 0, note = '';
 function start() {
   started = true;
@@ -1562,6 +1632,7 @@ function frame(now) {
     dirtyAll = true; refreshSaved(); refreshCloud(true);
   }
   if (fitNext) { fitNext = false; frameRoute(); }
+  viewSize = [$('plan3d').clientWidth, $('plan3d').clientHeight];
   const [w, h] = wsize(), dpr = window.devicePixelRatio || 1, mapbox = $('planmap').clientWidth + 'x' + $('planmap').clientHeight;
   if (mapbox !== fitted && pm) { fitted = mapbox; quiet = true; pm.invalidateSize(); quiet = false; }
   const look = [cfg.units, document.documentElement.dataset.mode, opt.show, w, h, !!(typeof Home !== 'undefined' && Home)].join();
@@ -1570,9 +1641,9 @@ function frame(now) {
   if (dirtyAll) {
     dirtyAll = false; dirty3d = true;
     res = C.analyse(plan, groundAt, opt.clear, 30, sums()); checkAirspace();
-    syncControls(); drawState(); drawList(); drawProfile(); if (profDrag == null) mapRefresh();
+    syncControls(); drawState(); drawList(); drawProfile(); if (profDrag == null) mapRefresh(); if (!handsOn()) checkOffline();
   }
-  wantDem();
+  if (dirtyAll || now - lastWant > 200) { lastWant = now; wantDem(); }
   if (w < 2 || h < 2) return;
   if (gl && !gl.isContextLost()) {
     updateCamera(); buildMesh(); wantImagery(now);

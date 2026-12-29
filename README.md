@@ -443,6 +443,11 @@ On a wide screen the map, 3D view, height profile and route controls fit on one 
 - **Change:** select an item to set its type and settings under the map. Ctrl+Z undoes.
 - **Save:** name the plan. It then saves itself (the *Save to hub* button does it at once). Each plan is a file on the hub
   computer, in the `plans` folder of the hub's saved data, so every laptop and phone on the hub can open it.
+- **Flying without internet:** the whole planner runs on the hub. Before you leave, press **Save maps for offline** on each route;
+  it keeps the map, terrain and airspace around it and reads **✓ Maps saved for offline** when done. Zoomed in past the saved
+  detail, the map shows the nearest saved picture enlarged.
+- **Mistakes:** deleted plans, and versions written over with *Replace*, are listed under **Deleted and replaced plans** below
+  your plans. The last 30 can be restored. A change made on another screen appears on this one if you have nothing unsaved.
 
 ### Patterns
 

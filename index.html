@@ -169,7 +169,7 @@ button.chip.warn{background:var(--warn);color:var(--owarn)}
 /* Plan tab */
 body.planning main{max-width:none}
 #plan.choosing>:not(#planpick),#plan:not(.choosing)>#planpick{display:none!important}
-#planpick{max-width:760px;margin:12px auto}#picknew{display:flex;gap:8px;flex-wrap:wrap}#picknew input{flex:1;min-width:180px;font-size:15px;padding:8px 12px}#planpick p{margin:8px 0 0}
+#planpick{max-width:760px;margin:12px auto}#picktrash{margin-top:12px}#picktrash summary{cursor:pointer}#trashlist span.open{cursor:default}#planoffline.done{color:var(--mute);background:none;cursor:default}#picknew{display:flex;gap:8px;flex-wrap:wrap}#picknew input{flex:1;min-width:180px;font-size:15px;padding:8px 12px}#planpick p{margin:8px 0 0}
 .picklist{list-style:none;margin:0;padding:0}.picklist li{display:flex;gap:8px;align-items:center;border-top:1px solid var(--out);padding:6px 0}.picklist li:first-child{border-top:0}
 .picklist .open{flex:1;min-width:0;text-align:left;font:inherit;color:inherit;background:none;border:0;border-radius:8px;padding:6px 8px;cursor:pointer;display:flex;flex-direction:column;gap:2px}.picklist .open:hover,.picklist .open:focus-visible{background:var(--pc);color:var(--opc)}.picklist .open b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.picklist .open span{font-size:12px;opacity:.75}
 .pgap{margin-left:auto}.ptop{padding-top:4px}.ptop .planname{width:240px}
@@ -312,7 +312,8 @@ body.simming #v3dWrap{height:calc(100vh - 260px)}
   <div class="card"><h2>New flight plan</h2>
    <form id="picknew"><input type="text" class="planname" id="pickname" maxlength="60" placeholder="Name it, e.g. River loop" aria-label="Name of the new plan" autocomplete="off"><button class="chip on">Create</button></form>
    <p class="mute small">A plan with a name saves itself as you work. Leave the name empty to try something out first.</p></div>
-  <div class="card"><h2>Your flight plans<span id="pickcount" class="mute small"></span></h2><ul id="picklist" class="picklist"></ul></div>
+  <div class="card"><h2>Your flight plans<span id="pickcount" class="mute small"></span></h2><ul id="picklist" class="picklist"></ul>
+   <details id="picktrash" style="display:none"><summary class="mute small">Deleted and replaced plans</summary><ul id="trashlist" class="picklist"></ul></details></div>
    <div class="card" id="cloudcard" style="display:none"><h2>Cloud flight plans</h2>
     <p class="small" id="cloudmsg"></p>
     <ul id="cloudlist" class="cloudlist"></ul>
@@ -324,6 +325,7 @@ body.simming #v3dWrap{height:calc(100vh - 260px)}
   <button class="chip" id="planback">‹ All plans</button>
   <input type="text" class="planname" id="planname" maxlength="60" placeholder="Name it to save it" aria-label="Plan name" autocomplete="off">
   <button class="chip on" id="plansave">Save to hub</button><span id="planstate" class="mute small" role="status"></span>
+  <span class="pgap"></span><button class="chip" id="planoffline" style="display:none" title="Keep the map, terrain and airspace around this route on the hub, so it all works without internet">Save maps for offline</button>
  </div>
  <div class="pwork" id="planwork">
   <div class="pmain">
@@ -473,6 +475,14 @@ function homeDist(){
  if(!P.length)return null;
  const a=Home?Home.lat:P[0][0],o=Home?Home.lon:P[0][1],[la,lo]=P[P.length-1];
  return Math.hypot((lo-o)*111320*Math.cos(a*Math.PI/180),(la-a)*111320)
+}
+// Zoomed in past what is saved (no internet out in the field): show the nearest coarser tile, enlarged, instead of a hole.
+function softTiles(layer){
+ return layer.on('tileerror',e=>{const{x,y,z}=e.coords,n=2**z,col=((x%n)+n)%n;
+  const up=d=>{if(d>7||z-d<0)return;const im=new Image();im.crossOrigin='anonymous';im.onerror=()=>up(d+1);
+   im.onload=()=>{if(!e.tile.isConnected)return;const c=document.createElement('canvas'),s=256/2**d;c.width=c.height=256;c.getContext('2d').drawImage(im,(col%2**d)*s,(y%2**d)*s,s,s,0,0,256,256);try{e.tile.src=c.toDataURL()}catch(x){}};
+   im.src=L.Util.template(layer._url,{x:col>>d,y:y>>d,z:z-d})};
+  if(y>=0&&y<n)up(1)});
 }
 let snT;function say(t,ms){const s=$('snack');s.textContent=t;s.style.display='block';clearTimeout(snT);snT=setTimeout(()=>s.style.display='none',ms||6000)}
 
@@ -645,6 +655,7 @@ function render(){
 let view='flight';
 $('nav').onclick=e=>{const v=e.target.dataset.v;if(!v)return;view=v;
  for(const b of $('nav').children)b.classList.toggle('on',b.dataset.v===v);
+ try{history.replaceState(null,'','#'+v)}catch(x){}
  for(const el of document.querySelectorAll('.view'))el.classList.toggle('on',el.id===v);
  document.body.classList.toggle('planning',v==='plan');
  if(lm)setTimeout(()=>lm.invalidateSize(),50);if(view==='synth3d')setTimeout(v3dResize,30);render()};
@@ -1591,7 +1602,7 @@ function frame(now){
 let layer='street',tileL;
 function setLayer(){
  if(tileL)lm.removeLayer(tileL);
- tileL=trackBusy(L.tileLayer('/tiles/'+layer+'/{z}/{x}/{y}',{maxZoom:19,updateWhenZooming:false,attribution:layer==='street'?'© OpenStreetMap':'Tiles © Esri'})).addTo(lm);
+ tileL=softTiles(trackBusy(L.tileLayer('/tiles/'+layer+'/{z}/{x}/{y}',{maxZoom:19,updateWhenZooming:false,attribution:layer==='street'?'© OpenStreetMap':'Tiles © Esri'}))).addTo(lm);
  $('lf').classList.toggle('street',layer==='street');
 }
 $('lay').onclick=()=>{layer=layer==='street'?'sat':'street';$('lay').textContent=layer==='street'?'Satellite':'Street map';if(lm)setLayer()};
@@ -2112,4 +2123,5 @@ connectStream();
 setInterval(()=>{if(Date.now()-hubSeen>25000){hubUp=false;connectStream()}},5000);
 if(location.protocol==='file:')$('fileWarn').style.display='block';
 applyTheme();applyCfg();requestAnimationFrame(frame);render();
+{const tab=[...$('nav').children].find(b=>b.dataset.v===location.hash.slice(1));if(tab&&!window.CLOUD)tab.click()}   // a reload stays on the same tab
 </script></body></html>

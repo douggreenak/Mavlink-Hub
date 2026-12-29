@@ -81,7 +81,11 @@ let settings = { units: 'metric', hidden: [] };
 // Written beside, then renamed, so a power cut cannot leave half a file where a good one was.
 function writeAtomic(file, data) {
   const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  try { fs.writeFileSync(tmp, data); fs.renameSync(tmp, file); }
+  try {
+    if (file !== SETTINGS_FILE) fs.writeFileSync(tmp, data);
+    else { const h = fs.openSync(tmp, 'w'); try { fs.writeFileSync(h, data); fs.fsyncSync(h); } finally { fs.closeSync(h); } }   // tiles can be fetched again; settings cannot
+    fs.renameSync(tmp, file);
+  }
   catch (e) { try { fs.unlinkSync(tmp); } catch (x) { /* never made */ } throw e; }
 }
 const saveSettings = () => writeAtomic(SETTINGS_FILE, JSON.stringify(settings, null, 2));
@@ -498,6 +502,7 @@ function route(req, res) {
     json(res, settings);
   } else if (url === '/settings' && req.method === 'POST') {
     let body = '', over = false;
+    req.setEncoding('utf8');
     req.on('data', (c) => {
       body += c;
       if (body.length > 20000 && !over) { over = true; res.writeHead(413, { Connection: 'close' }).end('Too large'); req.destroy(); }
@@ -529,14 +534,15 @@ function route(req, res) {
     });
   } else if (url === '/plans' && req.method === 'GET') {
     const id = new URLSearchParams(qs).get('id');
-    if (id === null) return json(res, { dir: plans.dir, plans: plans.list() });
+    if (id === null) return json(res, { dir: plans.dir, plans: plans.list(), trash: plans.binned() });
     const r = plans.get(id);
     res.writeHead(r.status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(r.body));
-  } else if ((url === '/plans' || url === '/plans/delete') && req.method === 'POST') {
+  } else if ((url === '/plans' || url === '/plans/delete' || url === '/plans/restore') && req.method === 'POST') {
     // Same guard as the demo: a page on some other website must not be able to write or delete plans.
     const origin = req.headers.origin;
     if (req.headers['x-hub'] !== '1' || (origin && origin !== 'http://' + req.headers.host)) { res.writeHead(403).end('Forbidden'); return; }
     let body = '', over = false;
+    req.setEncoding('utf8');   // or a letter split between two packets arrives as nonsense
     req.on('data', (c) => {
       body += c;
       if (body.length > 50000 && !over) { over = true; res.writeHead(413, { Connection: 'close' }).end('Too large'); req.destroy(); }
@@ -544,7 +550,7 @@ function route(req, res) {
     req.on('end', () => {
       if (over) return;
       let o; try { o = JSON.parse(body); } catch (e) { res.writeHead(400).end('Bad JSON'); return; }
-      const r = url === '/plans' ? plans.save(o) : plans.remove(String(o?.id));
+      const r = url === '/plans' ? plans.save(o) : url === '/plans/restore' ? plans.restore(String(o?.key)) : plans.remove(String(o?.id), o?.renamed === true);
       if (r.status === 200) broadcast('event: plans\ndata: {}\n\n');
       res.writeHead(r.status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(r.body));
     });

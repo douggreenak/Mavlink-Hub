@@ -3,6 +3,7 @@
 // no internet. The hub only reads from the cloud. Its key is entered in the app window, on the hub computer, and is kept in
 // DATA_DIR/cloud.json (not part of backups). CLOUD_URL points elsewhere, or "off".
 const fs = require('fs'), path = require('path'), http = require('http'), https = require('https');
+const { writeSafely } = require('./plan-store.js');
 
 const DEFAULT_URL = 'https://mavlink.webservices.apexengineeringak.com';
 
@@ -11,6 +12,7 @@ function getJSON(url, key, timeout = 12000) {
   return new Promise((resolve, reject) => {
     const req = (url.startsWith('https:') ? https : http).get(url, { headers: { 'X-Hub-Key': key, 'User-Agent': 'MAVLinkHub/1.0' }, timeout }, (res) => {
       let body = '', size = 0;
+      res.setEncoding('utf8');
       res.on('data', (c) => { size += c.length; if (size > 2e6) return req.destroy(new Error('the answer was too large')); body += c; });
       res.on('end', () => {
         let v; try { v = JSON.parse(body); } catch (e) { return reject(new Error('the cloud sent something unexpected (HTTP ' + res.statusCode + ')')); }
@@ -30,7 +32,7 @@ function createCloud({ dataDir, plans, url = process.env.CLOUD_URL || DEFAULT_UR
   // got: for each downloaded plan, the cloud's version stamp and this hub's, so later changes on either side can be told apart
   const state = { key: typeof saved.key === 'string' ? saved.key : '', got: saved.got || {}, list: Array.isArray(saved.list) ? saved.list : [], checked: saved.checked || 0 };
   let error = '', inflight = null;
-  const keep = () => { try { fs.mkdirSync(dataDir, { recursive: true }); fs.writeFileSync(file, JSON.stringify(state), { mode: 0o600 }); } catch (e) { /* kept while running */ } };
+  const keep = () => { try { fs.mkdirSync(dataDir, { recursive: true }); writeSafely(file, JSON.stringify(state)); fs.chmodSync(file, 0o600); } catch (e) { /* kept while running */ } };
   const key = () => state.key || envKey;
 
   // new: not on this hub. saved: the same as the cloud. update: the cloud has a newer one.

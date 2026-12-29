@@ -11,7 +11,7 @@ if (PHP_SAPI === 'cli-server' && $path !== '/' && is_file(__DIR__ . $path) && !p
 const KINDS = ['wp' => [], 'over' => [], 'orbit' => ['time'], 'race' => ['course', 'leg', 'width', 'side', 'laps'],
   'survey' => ['course', 'len', 'across', 'spacing'], 'square' => ['course', 'spacing', 'legs', 'side'],
   'sector' => ['course', 'radius', 'side'], 'approach' => ['course', 'final', 'width', 'side']];
-const MAX_PLANS = 500, MAX_WPS = 120;
+const MAX_PLANS = 500, MAX_WPS = 120, KEEP_OLD = 30;
 
 function send(int $status, array $body): never {
   http_response_code($status);
@@ -25,11 +25,31 @@ function point($p): bool { return is_array($p) && number($p['lat'] ?? null, -85,
 // ---- the plans: one file each, the same shape the hub keeps ----
 function plan_dir(): string { global $private; $d = $private . '/plans'; if (!is_dir($d)) mkdir($d, 0700, true); return $d; }
 function plan_file(string $id): ?string { return preg_match('/^[a-f0-9]{16}$/', $id) ? plan_dir() . "/$id.json" : null; }
-function read_plan(string $id): ?array {
-  $f = plan_file($id);
-  $p = $f && is_file($f) ? json_decode((string) file_get_contents($f), true) : null;
+function read_file(string $f): ?array {
+  $p = is_file($f) ? json_decode((string) file_get_contents($f), true) : null;
   return is_array($p) && isset($p['name'], $p['updated'], $p['wps']) ? $p : null;
 }
+function read_plan(string $id): ?array { $f = plan_file($id); return $f ? read_file($f) : null; }
+// Deleted and replaced plans: the last few are kept so a mistake can be taken back.
+function trash_dir(): string { $d = plan_dir() . '/trash'; if (!is_dir($d)) mkdir($d, 0700, true); return $d; }
+function binned(): array {
+  $out = [];
+  foreach (glob(trash_dir() . '/*.json') as $f) {
+    $key = basename($f, '.json');
+    if (preg_match('/^[a-f0-9]{16}-\d{1,16}$/', $key) && $p = read_file($f))
+      $out[] = ['key' => $key, 'name' => $p['name'], 'when' => $p['binned'] ?? $p['updated'], 'waypoints' => count($p['wps']), 'why' => ($p['why'] ?? '') === 'replaced' ? 'replaced' : 'deleted'];
+  }
+  usort($out, fn($a, $b) => $b['when'] <=> $a['when']);
+  return $out;
+}
+function bin_plan(string $id, string $why): void {
+  if (!$p = read_plan($id)) return;
+  $f = trash_dir() . "/$id-{$p['updated']}.json";
+  if (!write_safely($f, $p + ['binned' => (int) (microtime(true) * 1000), 'why' => $why])) send(500, ['error' => 'The cloud could not keep a copy of the old plan']);
+  foreach (array_slice(binned(), KEEP_OLD) as $gone) @unlink(trash_dir() . "/{$gone['key']}.json");
+}
+function write_safely(string $f, array $o): bool { return file_put_contents("$f.tmp", json_encode($o), LOCK_EX) !== false && rename("$f.tmp", $f); }
+function plan_id(string $name): string { return substr(hash('sha256', function_exists('mb_strtolower') ? mb_strtolower($name) : strtolower($name)), 0, 16); }
 function list_plans(): array {
   $out = [];
   foreach (glob(plan_dir() . '/*.json') as $f) {
@@ -56,16 +76,20 @@ function save_plan(array $o): never {
   $end = $o['end'] ?? null;
   if ($end !== null && (!point($end) || !number($end['alt'] ?? null, -500, 10000))) send(400, $bad);
   if ($home === null && !$clean) send(400, ['error' => 'There is nothing to save yet']);
-  $id = substr(hash('sha256', function_exists('mb_strtolower') ? mb_strtolower($name) : strtolower($name)), 0, 16);
+  $id = plan_id($name);
   $old = read_plan($id);
   if ($old && ($o['overwrite'] ?? false) !== true && ($o['base'] ?? null) !== $old['updated']) send(409, ['error' => 'A plan with that name is already saved', 'updated' => $old['updated'], 'name' => $old['name']]);
+  if (!$old && ($o['base'] ?? 0) > 0 && ($o['overwrite'] ?? false) !== true) send(409, ['error' => 'That plan was deleted somewhere else', 'gone' => true, 'name' => $name]);
   if (!$old && count(glob(plan_dir() . '/*.json')) >= MAX_PLANS) send(409, ['error' => 'The cloud already holds ' . MAX_PLANS . ' plans. Delete some first.']);
   $laps = $o['laps'] ?? 1;
   $plan = ['name' => $name, 'updated' => max((int) (microtime(true) * 1000), ($old['updated'] ?? 0) + 1),
     'rth' => !empty($o['rth']) && $end === null, 'end' => $end === null ? null : ['lat' => $end['lat'], 'lon' => $end['lon'], 'alt' => $end['alt']], 'land' => !empty($o['land']), 'laps' => number($laps, 0, 100) ? (int) $laps : 1, 'smooth' => !empty($o['smooth']),
     'home' => $home === null ? null : ['lat' => $home['lat'], 'lon' => $home['lon']], 'wps' => $clean];
   $f = plan_file($id);
-  if (file_put_contents("$f.tmp", json_encode($plan), LOCK_EX) === false || !rename("$f.tmp", $f)) send(500, ['error' => 'The cloud could not write the plan']);
+  $route = fn(array $p) => json_encode([$p['home'] ?? null, $p['wps'], $p['end'] ?? null, $p['rth'] ?? null, $p['land'] ?? null, $p['laps'] ?? null, $p['smooth'] ?? null]);
+  if ($old && ($o['overwrite'] ?? false) === true && $route($old) !== $route($plan)) bin_plan($id, 'replaced');
+  elseif (!$old && is_file($f)) rename($f, "$f.damaged");       // unreadable: kept, not written over
+  if (!write_safely($f, $plan)) send(500, ['error' => 'The cloud could not write the plan']);
   send(200, ['id' => $id] + $plan);
 }
 
@@ -194,10 +218,10 @@ if ($path === '/password' && $_SERVER['REQUEST_METHOD'] === 'POST') {
   send(200, ['ok' => true]);
 }
 
-if ($path === '/plans' || $path === '/plans/delete') {
+if ($path === '/plans' || $path === '/plans/delete' || $path === '/plans/restore') {
   if (!$signedIn) send(401, ['error' => 'Sign in again']);
   if ($_SERVER['REQUEST_METHOD'] === 'GET') {
-    if (!isset($_GET['id'])) send(200, ['dir' => 'the cloud', 'plans' => list_plans()]);
+    if (!isset($_GET['id'])) send(200, ['dir' => 'the cloud', 'plans' => list_plans(), 'trash' => binned()]);
     $p = read_plan((string) $_GET['id']); $p ? send(200, ['id' => $_GET['id']] + $p) : send(404, ['error' => 'That plan is no longer saved']);
   }
   if (($_SERVER['HTTP_X_HUB'] ?? '') !== '1') send(403, ['error' => 'Refused']);   // another site cannot add this header
@@ -205,8 +229,18 @@ if ($path === '/plans' || $path === '/plans/delete') {
   $o = strlen($raw) <= 65536 ? json_decode($raw, true) : null;
   if (!is_array($o)) send(400, ['error' => 'That plan could not be read']);
   if ($path === '/plans') save_plan($o);
+  if ($path === '/plans/restore') {
+    $key = (string) ($o['key'] ?? '');
+    $p = preg_match('/^[a-f0-9]{16}-\d{1,16}$/', $key) ? read_file(trash_dir() . "/$key.json") : null;
+    if (!$p) send(404, ['error' => 'That copy is no longer kept']);
+    $name = $p['name'];
+    for ($n = 1; is_file(plan_dir() . '/' . plan_id($name) . '.json') && $n < 100; $n++) $name = preg_replace('/^(.{0,45}).*$/su', '$1', $p['name']) . ' (restored' . ($n > 1 ? " $n" : '') . ')';
+    register_shutdown_function(fn() => http_response_code() === 200 && @unlink(trash_dir() . "/$key.json"));
+    save_plan(['name' => $name, 'base' => 0] + $p);
+  }
   $f = plan_file((string) ($o['id'] ?? ''));
   if (!$f) send(404, ['error' => 'No such plan']);
+  if (($o['renamed'] ?? false) !== true) bin_plan((string) $o['id'], 'deleted');
   if (is_file($f)) unlink($f);
   send(200, ['ok' => true]);
 }
