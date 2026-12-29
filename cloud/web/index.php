@@ -93,6 +93,9 @@ function save_plan(array $o): never {
   send(200, ['id' => $id] + $plan);
 }
 
+// Written beside, then moved into place, so a half-written download is never served.
+function write_bytes(string $file, string $body): void { $tmp = $file . '.' . getmypid(); if (file_put_contents($tmp, $body) === strlen($body)) rename($tmp, $file); else @unlink($tmp); }
+
 // ---- who is asking ----
 $https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
 header('X-Content-Type-Options: nosniff'); header('X-Frame-Options: DENY'); header('Referrer-Policy: strict-origin-when-cross-origin');
@@ -104,7 +107,7 @@ function policy(string $html = ''): void {
   $hashes = implode('', array_map(fn($s) => " 'sha256-" . base64_encode(hash('sha256', $s, true)) . "'", $inline[1]));
   $tiles = 'https://tile.openstreetmap.org https://server.arcgisonline.com https://s3.amazonaws.com';
   header("Content-Security-Policy: default-src 'self'; script-src 'self'$hashes; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: $tiles; "
-    . "connect-src 'self' data: blob: $tiles https://services6.arcgis.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+    . "connect-src 'self' data: blob: $tiles https://services6.arcgis.com https://api.open-meteo.com https://api.weather.gov; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
 }
 policy();
 // airspace.js is a Node module; wrapped in a function so the page can use it without building code from text
@@ -195,6 +198,30 @@ if ($path === '/tfr') {
   $o = $body === false ? null : json_decode($body, true);
   if (!is_array($o)) send(502, ['error' => 'The FAA could not be reached']);
   send(200, $o);
+}
+
+// NOAA's HRRR-Alaska wind and weather for one small area and hour. NOAA does not let other sites' pages read it, so it is
+// passed through here. Every part of the address is checked, and the list of what is asked for is fixed.
+if ($path === '/wx/hrrr') {
+  if (!$signedIn) send(401, ['error' => 'Sign in again']);
+  session_write_close();
+  $date = (string) ($_GET['date'] ?? ''); $cycle = (string) ($_GET['cycle'] ?? ''); $f = (string) ($_GET['f'] ?? '');
+  $box = explode(',', (string) ($_GET['box'] ?? ''));
+  if (!preg_match('/^20\d{6}$/', $date) || !preg_match('/^\d{1,2}$/', $cycle) || (int) $cycle > 23 || !preg_match('/^\d{1,2}$/', $f) || (int) $f > 48
+      || count($box) !== 4 || array_filter($box, fn($v) => !is_numeric($v) || abs((float) $v) > 180)) send(400, ['error' => 'Bad request']);
+  [$w, $s, $e, $n] = array_map(fn($v) => round((float) $v, 2), $box);
+  if ($e <= $w || $n <= $s || $e - $w > 8 || $n - $s > 4 || $s < 40 || $n > 80) send(400, ['error' => 'That area is too large or outside Alaska']);
+  $want = '';
+  foreach (['UGRD', 'VGRD', 'GUST', 'TMP', 'HGT', 'PRES', 'VIS', 'PRATE', 'CFRZR'] as $v) $want .= "&var_$v=on";
+  foreach (['10_m_above_ground', '80_m_above_ground', '2_m_above_ground', '925_mb', '850_mb', 'surface', 'cloud_ceiling'] as $v) $want .= "&lev_$v=on";
+  $url = 'https://nomads.ncep.noaa.gov/cgi-bin/filter_hrrrak_2d.pl?dir=%2Fhrrr.' . $date . '%2Falaska&file=' . sprintf('hrrr.t%02dz.wrfsfcf%02d.ak.grib2', $cycle, $f)
+    . $want . "&subregion=&toplat=$n&bottomlat=$s&leftlon=$w&rightlon=$e";
+  if (!is_dir("$private/wx")) mkdir("$private/wx", 0700, true);
+  $kept = "$private/wx/" . hash('sha256', $url);
+  $body = is_file($kept) ? file_get_contents($kept) : @file_get_contents($url, false, stream_context_create(['http' => ['timeout' => 25, 'user_agent' => 'MAVLinkHub/1.0']]));
+  if (!is_string($body) || !str_starts_with($body, 'GRIB') || strlen($body) > 3000000) send(502, ['error' => 'NOAA does not have that forecast']);
+  if (!is_file($kept)) { write_bytes($kept, $body); foreach (glob("$private/wx/*") ?: [] as $old) if (filemtime($old) < time() - 86400) @unlink($old); }
+  header('Content-Type: application/octet-stream'); header('Cache-Control: private, max-age=3600'); echo $body; exit;
 }
 
 if ($path === '/password' && $_SERVER['REQUEST_METHOD'] === 'POST') {

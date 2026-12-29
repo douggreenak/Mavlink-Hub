@@ -482,10 +482,32 @@ Choose one under **Click adds**, then click where it goes.
 - **Aircraft**: with *ZOHD Altus* chosen (the default), the check also asks whether the aircraft can fly the route:
   take-off weight, cruise speed against the stall in a banked turn, climbs and descents, turns, circles and holding
   patterns that need more bank or room than there is (more so in wind), and the energy the flight takes from the
-  batteries (two 4S 1300 mAh in parallel unless you say otherwise, keeping a fifth of the charge).
+  batteries (two 4S 1300 mAh in parallel unless you say otherwise, keeping a fifth of the charge), 900 g at take-off and
+  11 W for the video unit and electronics.
   The sellers publish 1200 g maximum, 70 km/h on about 5 A, 30 km/h minimum and 120 km/h maximum. Climb power, the
   power used at other speeds and the glide are **estimates**: correct *Take-off weight* and *Amps at cruise* from your
   own aircraft, and treat the results as a guide rather than a promise.
+
+### Weather (cloud planner only)
+
+*Weather for the flight* needs the internet, so it is in the cloud planner and not on the hub. Set the launch point, pick
+a day (up to 16 ahead) and an hour; each hour is marked good, take care or do not fly. The route is then flown in that
+forecast: wind that changes along the route and with height (with arrows on the map), ground speed and time, turns, and
+the battery and stall speed in that cold and air density.
+
+- **Wind**: in Alaska, up to 48 hours ahead, NOAA's HRRR-Alaska model on a 3 km grid, straight from NOAA. Elsewhere or
+  further out, the best model [Open-Meteo](https://open-meteo.com) has for the place, which is coarser; the panel says which.
+- **Other weather**: temperature, rain and snow, visibility, cloud and daylight from Open-Meteo, plus (in the US) the
+  National Weather Service's forecast as a second opinion and its alerts. Disagreement between them is pointed out.
+- The launch point is sent to Open-Meteo and the National Weather Service to get these. Open-Meteo's free service is for
+  non-commercial use.
+- A forecast is not an observation. Check the wind where you stand and current airport reports before flying.
+
+### Radio and video
+
+The flight check looks for terrain between the launch point and the aircraft, and for distance, using cautious figures
+for a RadioMaster Pocket (ExpressLRS 2.4 GHz) and a DJI O4 Air Unit Pro with Goggles N3: range-check the control link
+beyond 4 km, and do not count on the video beyond 8 km. Trees and buildings are not known.
 
 ### Into INAV
 

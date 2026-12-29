@@ -11,20 +11,23 @@ const R_M = 111320, RAD = Math.PI / 180;
 
 // ---- State ----
 const plan = { home: null, wps: [], end: null, rth: true, land: false, laps: 1, smooth: true };
-const opt = { alt: 100, clear: 30, speed: 18, bank: 35, loiter: 75, climb: 20, windFrom: 0, wind: 0, endure: 0, aircraft: 'altus', weight: 950, packs: 2, mah: 1300, amps: 5, img: 'sat', drag: 'move', show: 'both' };
+const opt = { alt: 100, clear: 30, speed: 18, bank: 35, loiter: 75, climb: 20, windFrom: 0, wind: 0, endure: 0, aircraft: 'altus', weight: 900, packs: 2, mah: 1300, amps: 5, extra: 11, img: 'sat', drag: 'move', show: 'both' };
 // What the sums need from those settings.
-const sums = () => ({ speed: opt.speed, bank: opt.bank, loiter: opt.loiter, climb: opt.climb, wind: { from: opt.windFrom, speed: opt.wind } });
+// A forecast picked in the cloud planner (weather.js, which the hub does not have) takes the place of the typed-in wind.
+const wx = () => window.planWeather?.active || null;
+const windy = () => !!wx() || opt.wind > 0;
+const sums = () => ({ speed: opt.speed, bank: opt.bank, loiter: opt.loiter, climb: opt.climb, wind: wx()?.wind || { from: opt.windFrom, speed: opt.wind } });
 let adding = 'wp';          // what the next click places
 let placingEnd = false;     // the next click says where the flight finishes
 // Which saved plan on the hub this route came from: its name, version stamp, and the route as it was saved.
 // `want` is the name it should be saved under: it differs from `name` until a new or changed name has been saved.
 const doc = { name: '', id: '', base: 0, snap: '', want: '' };
-try { const s = JSON.parse(localStorage.getItem('plan') || '{}'); if (s.plan) Object.assign(plan, s.plan); if (s.opt) Object.assign(opt, s.opt); if (s.doc) Object.assign(doc, s.doc); } catch (e) {}
+try { const s = JSON.parse(localStorage.getItem('plan') || '{}'); if (s.plan) Object.assign(plan, s.plan); if (s.opt) { if (s.opt.weight === 950 && s.opt.extra == null) delete s.opt.weight; Object.assign(opt, s.opt); } if (s.doc) Object.assign(doc, s.doc); } catch (e) {}
 // a damaged saved route must not take the whole tab down with it
 if (!Array.isArray(plan.wps) || !plan.wps.every((w) => w && Number.isFinite(w.lat) && Number.isFinite(w.lon) && Number.isFinite(w.alt))) plan.wps = [];
 if (plan.home && !(Number.isFinite(plan.home.lat) && Number.isFinite(plan.home.lon))) plan.home = null;
 plan.end = C.cleanEnd(plan.end);
-for (const [k, lo, hi, def] of [['alt', 5, 6000, 100], ['clear', 0, 1000, 30], ['speed', 1, 150, 18], ['bank', 5, 60, 35], ['loiter', 20, 1000, 75], ['climb', 3, 60, 20], ['windFrom', 0, 360, 0], ['wind', 0, 100, 0], ['endure', 0, 1000, 0], ['weight', 300, 3000, 950], ['packs', 1, 6, 2], ['mah', 300, 10000, 1300], ['amps', 1, 30, 5]])
+for (const [k, lo, hi, def] of [['alt', 5, 6000, 100], ['clear', 0, 1000, 30], ['speed', 1, 150, 18], ['bank', 5, 60, 35], ['loiter', 20, 1000, 75], ['climb', 3, 60, 20], ['windFrom', 0, 360, 0], ['wind', 0, 100, 0], ['endure', 0, 1000, 0], ['weight', 300, 3000, 900], ['packs', 1, 6, 2], ['mah', 300, 10000, 1300], ['amps', 1, 30, 5], ['extra', 0, 60, 11]])
   opt[k] = Number.isFinite(opt[k]) ? Math.min(hi, Math.max(lo, opt[k])) : def;
 if (typeof doc.name !== 'string' || typeof doc.id !== 'string' || typeof doc.want !== 'string' || !Number.isFinite(doc.base)) Object.assign(doc, { name: '', id: '', base: 0, snap: '', want: '' });
 const undo = [], redo = [];
@@ -809,14 +812,28 @@ const deg = (d) => String(Math.round(d) % 360).padStart(3, '0') + '°';
 const unlen = (v) => (imp() ? v / 3.28084 : v);
 const unspd = (v) => (imp() ? v / 2.23694 : v / 3.6);
 
-const perf = () => (opt.aircraft === 'altus' && res.legs.length ? C.perform(plan, res, { ...sums(), weight: opt.weight, packs: opt.packs, mah: opt.mah, amps: opt.amps }) : null);
+const perf = () => (opt.aircraft === 'altus' && res.legs.length ? C.perform(plan, res, { ...sums(), weight: opt.weight, packs: opt.packs, mah: opt.mah, amps: opt.amps, extra: opt.extra, sigma: wx()?.sigma, derate: wx()?.derate }) : null);
+// The terrain between the pilot and the aircraft: worked out once for each set of sums.
+const sights = new WeakMap();
+const sight = () => { if (!sights.has(res)) sights.set(res, C.sightLines(plan, res, groundAt)); return sights.get(res); };
+// RadioMaster Pocket with ExpressLRS on 2.4 GHz (250 mW) and DJI O4 Air Unit Pro with Goggles N3. The ranges are cautious
+// working figures, well inside what their makers claim for a clear line of sight.
+const RANGE = { control: 4000, video: 8000 };
+function radioChecks(add) {
+  const s = sight();
+  if (s.blocked.size) add('low', `The ground hides the aircraft from the launch point, so expect to lose video and control, on the way to: ${legNames(s.blocked)}`);
+  if (s.far > RANGE.video) add('hit', `${fmtD(s.far)} from launch is more than to count on for the DJI O4 video`);
+  if (s.far > RANGE.control) add(s.far > RANGE.video ? 'hit' : 'low', `${fmtD(s.far)} from launch: range-check the ELRS 2.4 GHz link, and set what the aircraft does if it is lost`);
+  if (s.far > 800) add('note', `The route goes ${fmtD(s.far)} out. Goggles are not line of sight: have someone who can see the aircraft beside you.`);
+}
+const legNames = (set) => [...set].sort((a, b) => a - b).map((i) => (i >= 0 ? i + 1 : C.endOf(plan) ? 'the end point' : 'the way home')).join(', ');
 // Share of the battery the flight takes (1 = all there is to use), or null when there is nothing to go on.
 const battery = (p) => (p ? p.used : opt.endure > 0 ? res.time / (opt.endure * 60) : null);
 const pct = (used) => Math.round(used * 100);
 const fmtV = (ms) => Math.round(CV.spd(ms)) + ' ' + UN.spd();
 // Whether the aircraft itself can fly what has been drawn.
 function airChecks(p, add) {
-  const list = (set) => [...set].sort((a, b) => a - b).map((i) => (i >= 0 ? i + 1 : C.endOf(plan) ? 'the end point' : 'the way home')).join(', ');
+  const list = legNames;
   if (p.mass > p.maxMass) add('hit', `${Math.round(p.mass * 1000)} g is over the ${p.name}'s ${p.maxMass * 1000} g take-off limit`);
   if (p.speed !== 'ok') add(p.speed, opt.speed > p.fastest ? `${fmtV(opt.speed)} is faster than the ${p.name} can fly (${fmtV(p.fastest)})`
     : `${fmtV(opt.speed)} is ${p.speed === 'hit' ? 'too slow' : 'close to stalling'}: in a ${opt.bank}° turn the ${p.name} needs at least ${fmtV(p.slowest)}`);
@@ -824,11 +841,11 @@ function airChecks(p, add) {
   if (p.climb.low.size) add('low', `A hard climb, near the ${p.name}'s limit, on the way to: ${list(p.climb.low)}`);
   if (p.dive.hit.size) add('hit', `Far too steep to come down without diving, on the way to: ${list(p.dive.hit)}`);
   if (p.dive.low.size) add('low', `Steeper than it glides with the motors off, so it will speed up, on the way to: ${list(p.dive.low)}`);
-  if (p.turns.size) add('low', `Too tight to turn${opt.wind > 0 ? ' in this wind' : ''} at ${opt.bank}° of bank: it will swing wide at ${list(p.turns)}`);
-  if (p.circles) add('low', `The ${p.circles.what === 'hold' ? 'holding pattern' : 'circle'} needs ${Math.round(p.circles.need)}° of bank${opt.wind > 0 ? ' downwind' : ''}, more than ${opt.bank}°. ${p.circles.what === 'hold' ? 'Make it at least ' + fmtH(p.circles.fits * 2) + ' wide.' : 'Use a radius of at least ' + fmtH(p.circles.fits) + '.'}`);
+  if (p.turns.size) add('low', `Too tight to turn${windy() ? ' in this wind' : ''} at ${opt.bank}° of bank: it will swing wide at ${list(p.turns)}`);
+  if (p.circles) add('low', `The ${p.circles.what === 'hold' ? 'holding pattern' : 'circle'} needs ${Math.round(p.circles.need)}° of bank${windy() ? ' downwind' : ''}, more than ${opt.bank}°. ${p.circles.what === 'hold' ? 'Make it at least ' + fmtH(p.circles.fits * 2) + ' wide.' : 'Use a radius of at least ' + fmtH(p.circles.fits) + '.'}`);
   if (p.used > 1) add('hit', `The flight needs about ${p.wh.toFixed(0)} Wh and the batteries have ${p.usableWh.toFixed(0)} Wh to use`);
   else if (p.used > 0.75) add('low', `The flight uses ${pct(p.used)}% of the usable battery: less than a quarter in reserve`);
-  add('note', `${p.name} at ${Math.round(p.mass * 1000)} g on ${opt.packs} × ${opt.mah} mAh 4S: about ${Math.round(p.cruiseMin)} min or ${fmtD(p.cruiseKm * 1000)} of still-air cruise, keeping a fifth of the charge. Estimates: compare with a real flight, and expect less in the cold.`);
+  add('note', `${p.name} at ${Math.round(p.mass * 1000)} g on ${opt.packs} × ${opt.mah} mAh 4S: about ${Math.round(p.cruiseMin)} min or ${fmtD(p.cruiseKm * 1000)} of still-air cruise, keeping a fifth of the charge. Estimates: compare with a real flight${wx() ? '. Cold and air density from the forecast are included.' : ', and expect less in the cold.'}`);
 }
 
 // What a crew would want pointed out before flying: worst first. [level, text], level = hit | low | note
@@ -863,6 +880,8 @@ function checks() {
     if (g != null && res.homeElev != null && Math.abs(g - res.homeElev) > 3) add('low', `The end point is ${fmtH(Math.abs(g - res.homeElev))} ${g > res.homeElev ? 'above' : 'below'} the launch point. Set its landing elevation in INAV Configurator before flying.`);
     add('note', 'What LAND does depends on the flight controller setup. Test it high up and be ready to take over.');
   }
+  wx()?.checks(add, res);
+  radioChecks(add);
   for (const a of airHits) add(a.level, a.text);
   const first = res.route.items.find((m) => m.action !== 'JUMP' && m.action !== 'RTH');
   if (first && metres(plan.home, first) > 100) add('note', `The first waypoint is ${fmtD(metres(plan.home, first))} from launch. INAV only arms if nav_wp_max_safe_distance allows that (default 100 m).`);
@@ -892,7 +911,7 @@ function drawList() {
 // The flight log, on screen (with boxes and buttons) and on paper (without).
 function rows(edit) {
   let h = '';
-  const cell = (leg) => (leg ? deg(leg.bearing) + (opt.wind > 0 ? ' / ' + deg(leg.heading) : '') : '–');
+  const cell = (leg) => (leg ? deg(leg.bearing) + (windy() ? ' / ' + deg(leg.heading) : '') : '–');
   if (plan.home) h += `<tr data-i="-2" class="${sel === -2 ? 'sel' : ''}"><td><b>H</b></td><td>Launch</td><td>–</td><td>–</td><td>–</td><td>–</td><td>0:00</td><td></td><td>${edit ? '<button data-a="del" title="Remove the launch point">✕</button>' : ''}</td></tr>`;
   plan.wps.forEach((w, i) => {
     const p = res.per[i], kind = kindOf(w), g = groundAt(w.lat, w.lon);
@@ -1236,7 +1255,8 @@ function startSim() {
   for (let k = 1; k < pts.length; k++) {
     const a = pts[k - 1], b = pts[k], len = metres(a, b), rise = b.alt - a.alt;
     if (len > 1) course = bearing(a, b);
-    const gs = C.windTriangle(course, opt.speed, opt.windFrom, opt.wind).gs || opt.speed * 0.2;
+    const w = wx()?.wind.at((a.lat + b.lat) / 2, (a.lon + b.lon) / 2, (a.alt + b.alt) / 2) || { from: opt.windFrom, speed: opt.wind };
+    const gs = C.windTriangle(course, opt.speed, w.from, w.speed).gs || opt.speed * 0.2;
     const time = Math.max(len / gs, Math.abs(rise) / 4);
     if (time < 0.01) continue;
     legs.push({ a, b, course, start: total, time, gs: len / time, climb: rise / time, item: b.item }); total += time;
@@ -1497,10 +1517,10 @@ function tool(name) {
   remember(before); sel = -1; changed();
 }
 function printLog() {
-  const wind = opt.wind > 0 ? `Wind ${deg(opt.windFrom)} at ${Math.round(CV.spd(opt.wind))} ${UN.spd()}. Course / heading to steer.` : 'No wind entered.';
+  const wind = wx() ? `${wx().label}. Course / heading to steer.` : opt.wind > 0 ? `Wind ${deg(opt.windFrom)} at ${Math.round(CV.spd(opt.wind))} ${UN.spd()}. Course / heading to steer.` : 'No wind entered.';
   $('navlog').innerHTML = `<h1>${esc($('planname').value.trim() || 'Flight plan')}</h1><p>${esc($('plansum').textContent)}<br>${new Date().toLocaleString()} · Cruise ${Math.round(CV.spd(opt.speed))} ${UN.spd()} · ${wind}` +
     `${plan.home ? '<br>Launch ' + plan.home.lat.toFixed(6) + ', ' + plan.home.lon.toFixed(6) : ''}${res.route.laps !== 1 ? '<br>Laps: ' + (res.route.laps || 'until taken over') : ''}</p>` +
-    `<table><thead><tr><th>#</th><th>Item</th><th>Height</th><th>Above ground</th><th>Distance</th><th>Course${opt.wind > 0 ? ' / heading' : ''}</th><th>Time</th><th>Check</th><th></th></tr></thead><tbody>${rows(false)}</tbody></table>` +
+    `<table><thead><tr><th>#</th><th>Item</th><th>Height</th><th>Above ground</th><th>Distance</th><th>Course${windy() ? ' / heading' : ''}</th><th>Time</th><th>Check</th><th></th></tr></thead><tbody>${rows(false)}</tbody></table>` +
     `<h2>Flight check</h2><ul>${checks().map(([, t]) => `<li>${esc(t)}</li>`).join('')}</ul>`;
   document.body.classList.add('printlog'); window.print();
 }
@@ -1542,6 +1562,7 @@ function syncControls() {
   const set = (id, v) => { if (document.activeElement !== $(id)) $(id).value = v; };
   set('planalt', Math.round(CV.len(opt.alt))); set('planmin', Math.round(CV.len(opt.clear))); set('planspd', Math.round(CV.spd(opt.speed)));
   set('planbank', opt.bank); set('planloiter', Math.round(CV.len(opt.loiter))); set('planclimb', opt.climb); set('planwdir', Math.round(opt.windFrom)); set('planwspd', Math.round(CV.spd(opt.wind))); set('planendure', opt.endure || '');
+  set('planextra', opt.extra);
   set('planaircraft', opt.aircraft); set('planweight', opt.weight); set('planpacks', opt.packs); set('planmah', opt.mah); set('planamps', opt.amps);
   for (const e of document.querySelectorAll('.planair')) e.style.display = opt.aircraft === 'altus' ? '' : 'none';
   $('planendure').parentElement.style.display = opt.aircraft === 'altus' ? 'none' : '';
@@ -1574,6 +1595,7 @@ function initControls() {
   num('planpacks', (v) => { opt.packs = clamp(Math.round(v), 1, 6); });
   num('planmah', (v) => { opt.mah = clamp(Math.round(v), 300, 10000); });
   num('planamps', (v) => { opt.amps = clamp(v, 1, 30); });
+  num('planextra', (v) => { opt.extra = clamp(v, 0, 60); });
   num('planbank', (v) => { opt.bank = clamp(v, 5, 60); });
   num('planloiter', (v) => { opt.loiter = clamp(unlen(v), 20, 1000); });
   num('planclimb', (v) => { opt.climb = clamp(v, 3, 60); });
@@ -1791,5 +1813,7 @@ function frame(now) {
   if (msg !== note) { note = msg; $('plannote').textContent = msg; $('plannote').style.display = msg ? '' : 'none'; }
 }
 initFollow();
+// What the cloud planner's weather panel may use.
+window.planApi = { plan, result: () => res, map: () => pm, groundAt, refresh: () => { dirtyAll = true; } };
 requestAnimationFrame(frame);
 })();

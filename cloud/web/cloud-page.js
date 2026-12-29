@@ -29,6 +29,8 @@
   };
 
   addEventListener('DOMContentLoaded', () => {
+    // weather needs the internet, so only the cloud planner has it
+    for (const src of ['/weather-core.js', '/weather.js']) { const s = document.createElement('script'); s.src = src; s.async = false; document.body.appendChild(s); }
     const $ = (id) => document.getElementById(id), style = document.createElement('style');
     style.textContent = '#nav,#chips,#bars,#conn,#fileWarn,#planhere,#cloudcard,#planoffline{display:none!important}header form{margin-left:8px}#pwopen{margin-left:auto;cursor:pointer}#pwbox{border:1px solid var(--out);border-radius:12px;background:Canvas;color:CanvasText;width:min(320px,90vw)}#pwbox form{margin:0;display:grid;gap:10px}#pwbox input{display:block;width:100%;box-sizing:border-box;font:inherit;padding:8px}#pwbox p{margin:0;color:#d93025}';
     document.head.appendChild(style);

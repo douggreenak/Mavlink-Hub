@@ -13,7 +13,7 @@ PUB=$(mktemp); trap 'rm -f "$PUB"' EXIT; openssl pkey -in "$KEYFILE" -pubout -ou
   [ -n "${CONFIG:-}" ] && { echo "put $CONFIG $APP_DIR/config.php"; echo "chmod 600 $APP_DIR/config.php"; echo "-rm $APP_DIR/password.json"; }
   echo "put $PUB $APP_DIR/reveal.pub"
   for d in "$WEB_DIR" "$WEB_DIR/assets" "$WEB_DIR/vendor" "$WEB_DIR/vendor/images"; do echo "-mkdir $d"; done
-  for f in cloud/web/index.php cloud/web/.htaccess cloud/web/cloud-page.js plan.js plan-core.js airspace.js; do echo "put $f $WEB_DIR/$(basename "$f")"; done
+  for f in cloud/web/index.php cloud/web/.htaccess cloud/web/cloud-page.js cloud/web/weather.js cloud/web/weather-core.js plan.js plan-core.js airspace.js; do echo "put $f $WEB_DIR/$(basename "$f")"; done
   echo "put index.html $WEB_DIR/app.html"
   echo "put assets/icon.png $WEB_DIR/assets/icon.png"
   for f in vendor/*.js vendor/*.css vendor/images/*; do echo "put $f $WEB_DIR/$f"; done

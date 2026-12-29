@@ -324,12 +324,23 @@ function analyse(plan, ground, minClear = 30, step = 30, opt = {}) {
       if (clear <= 0) hit = true;
     }
     const status = hit ? 'hit' : min != null && min < minClear ? 'low' : unknown ? 'unknown' : 'ok';
-    const course = bearing(leg.a, leg.b), w = windTriangle(course, speed, wind.from, wind.speed);
+    const course = bearing(leg.a, leg.b);
+    // A forecast's wind changes along the way and with height (wind.at), so the leg is timed piece by piece.
+    const pieces = wind.at ? Math.max(1, Math.min(24, Math.ceil(len / 150))) : 1;
+    let w = null, spent = 0, stuck = false, blow = 0, gust = 0;
+    for (let k = 0; k < pieces; k++) {
+      const f = (k + 0.5) / pieces;
+      const here = wind.at ? wind.at(leg.a.lat + (leg.b.lat - leg.a.lat) * f, leg.a.lon + (leg.b.lon - leg.a.lon) * f, leg.a.alt + (leg.b.alt - leg.a.alt) * f) : wind;
+      const t = windTriangle(course, speed, here.from, here.speed);
+      if (k === pieces >> 1) w = t;
+      if (t.gs) spent += len / pieces / t.gs; else stuck = true;
+      blow = Math.max(blow, here.speed); gust = Math.max(gust, here.gust || here.speed);
+    }
     const rise = leg.b.alt - leg.a.alt, slope = len > 1 ? Math.atan2(rise, len) / RAD : 0;
     const steep = slope > climbMax ? 'climb' : -slope > diveMax && !landing ? 'descent' : '';
-    const time = len < 0.5 ? 0 : w.gs ? len / w.gs : null;
+    const time = len < 0.5 ? 0 : stuck ? null : spent;
     if (time == null) res.stalled = true;
-    res.legs.push({ ...leg, len, start: along, min, status, samples, bearing: course, heading: w.heading, gs: w.gs, time, slope, steep });
+    res.legs.push({ ...leg, len, start: along, min, status, samples, bearing: course, heading: w.heading, gs: time ? len / time : w.gs, time, slope, steep, blow, gust });
     along += len;
     if (!leg.after) { res.length += len; res.time += time || 0; }
     res.maxFromHome = Math.max(res.maxFromHome, metres(plan.home, leg.b));
@@ -415,15 +426,18 @@ const ALTUS = { name: 'ZOHD Altus', maxMass: 1.2, refMass: 0.95, minSpeed: 30 / 
   cells: 4, maxPower: 220, idle: 5, bestSpeed: 13, eta: 0.55, usable: 0.8 };
 
 // Checks a route that `analyse` has worked out against an airframe. cfg: {speed, bank, loiter, wind:{speed},
-// weight (g), packs, mah (each, wired in parallel), amps (current at cruise)}. Item numbers are leg.to (-1 = the last leg).
+// weight (g), packs, mah (each, wired in parallel), amps (current at cruise), extra (watts for video and electronics),
+// sigma (air density against standard), derate (share of the battery there is in the cold)}. Item numbers are leg.to (-1 = the last leg).
 function perform(plan, res, cfg = {}, air = ALTUS) {
-  const speed = cfg.speed || 18, bank = clampN(cfg.bank || 35, 5, 60), loiter = cfg.loiter || 75, blow = cfg.wind?.speed || 0;
+  const speed = cfg.speed || 18, bank = clampN(cfg.bank || 35, 5, 60), loiter = cfg.loiter || 75;
+  const blowAt = (p) => (cfg.wind?.at ? cfg.wind.at(p.lat, p.lon, p.alt || 0).speed : cfg.wind?.speed || 0);
+  const sigma = cfg.sigma || 1, derate = cfg.derate || 1, extra = cfg.extra || 0; // thin air flies less well, thick air better
   const mass = (cfg.weight || air.refMass * 1000) / 1000, heavy = mass / air.refMass, volts = air.cells * 3.7;
   // level flight power: drag that grows with speed, and lift's drag that grows with weight and load and falls with speed
   const a = ((cfg.amps || air.cruiseAmps) * volts - air.idle) / (air.cruise ** 3 + 3 * air.bestSpeed ** 4 / air.cruise), b = 3 * a * air.bestSpeed ** 4;
-  const level = (n = 1) => air.idle + a * speed ** 3 + b * (heavy * n) ** 2 / speed;
-  const load = 1 / Math.cos(bank * RAD), slowest = air.minSpeed * Math.sqrt(heavy * load);
-  const climbMax = Math.max(0, air.maxPower - level()) * air.eta / (mass * G), sink = (level() - air.idle) * air.eta / (mass * G);
+  const motor = (n = 1) => air.idle + a * sigma * speed ** 3 + b / sigma * (heavy * n) ** 2 / speed, level = (n = 1) => motor(n) + extra;
+  const load = 1 / Math.cos(bank * RAD), slowest = air.minSpeed * Math.sqrt(heavy * load / sigma);
+  const climbMax = Math.max(0, air.maxPower - motor()) * air.eta / (mass * G), sink = (motor() - air.idle) * air.eta / (mass * G);
   const out = { name: air.name, mass, maxMass: air.maxMass, slowest, fastest: air.maxSpeed, climbMax, sink,
     speed: speed < slowest || speed > air.maxSpeed ? 'hit' : speed < slowest * 1.25 ? 'low' : 'ok',
     climb: { hit: new Set(), low: new Set() }, dive: { hit: new Set(), low: new Set() }, turns: new Set(), circles: null };
@@ -439,22 +453,25 @@ function perform(plan, res, cfg = {}, air = ALTUS) {
     }
     if (leg.after) continue;
     const circling = kind === 'orbit' || kind === 'race';
-    energy += clampN(level(circling ? load : 1) + mass * G * vz / air.eta, air.idle, air.maxPower) * leg.time; timed += leg.time;
+    energy += (clampN(motor(circling ? load : 1) + mass * G * vz / air.eta, air.idle, air.maxPower) + extra) * leg.time; timed += leg.time;
   }
   const watts = timed ? energy / timed : level();
   out.wh = watts * res.time / 3600;
-  out.usableWh = volts * (cfg.packs || 2) * (cfg.mah || 1300) / 1000 * air.usable;
+  out.usableWh = volts * (cfg.packs || 2) * (cfg.mah || 1300) / 1000 * air.usable * derate;
   out.used = out.wh / out.usableWh;
   out.cruiseMin = out.usableWh / level() * 60;
   out.cruiseKm = out.cruiseMin * 60 * speed / 1000;
 
   // Turns. Downwind the ground goes by fastest, so that is where a turn needs the most room.
-  const over = speed + blow, needs = (radius) => Math.atan(over * over / (G * radius)) / RAD;
-  const circle = (what, radius) => { const need = needs(radius); if (need > bank + 2 && !(out.circles && out.circles.need >= need)) out.circles = { what, need, radius, fits: over * over / (G * Math.tan(bank * RAD)) }; };
-  if (res.route.circles || plan.wps.some((w) => kindOf(w) === 'orbit')) circle('circle', loiter);
-  plan.wps.forEach((w) => { if (kindOf(w) === 'race') circle('hold', field(w, 'width') / 2); });
+  const needs = (radius, blow) => Math.atan((speed + blow) ** 2 / (G * radius)) / RAD;
+  const circle = (what, radius, at) => { const blow = blowAt(at), need = needs(radius, blow); if (need > bank + 2 && !(out.circles && out.circles.need >= need)) out.circles = { what, need, radius, fits: (speed + blow) ** 2 / (G * Math.tan(bank * RAD)) }; };
+  plan.wps.forEach((w, i) => {
+    if (kindOf(w) === 'orbit' || (res.route.circles && i === plan.wps.length - 1 && !endOf(plan))) circle('circle', loiter, w);
+    if (kindOf(w) === 'race') circle('hold', field(w, 'width') / 2, w);
+  });
+  if (res.route.circles && endOf(plan)) circle('circle', loiter, endOf(plan));
   const pts = plan.home ? [{ lat: plan.home.lat, lon: plan.home.lon, to: -1 }] : [];
-  plan.wps.forEach((w, i) => { for (const p of shape(w).pts) if (!p.jump) pts.push({ lat: p.lat, lon: p.lon, to: i, hold: kindOf(w) === 'race' }); });
+  plan.wps.forEach((w, i) => { for (const p of shape(w).pts) if (!p.jump) pts.push({ lat: p.lat, lon: p.lon, alt: p.alt, to: i, hold: kindOf(w) === 'race' }); });
   const end = endOf(plan);
   if (end) pts.push({ ...end, to: -1 }); else if (plan.rth && plan.home) pts.push({ ...plan.home, to: -1 });
   for (let i = 1; i < pts.length - 1; i++) {
@@ -462,7 +479,28 @@ function perform(plan, res, cfg = {}, air = ALTUS) {
     if (q.hold || before < 1 || after < 1) continue;
     const turn = Math.abs(wrap180(bearing(q, r) - bearing(p, q)));
     // the turn has to start and finish within half of each leg
-    if (turn >= 30 && needs(Math.min(before, after) / 2 / Math.tan(Math.min(turn, 150) / 2 * RAD)) > bank + 2) out.turns.add(q.to);
+    if (turn >= 30 && needs(Math.min(before, after) / 2 / Math.tan(Math.min(turn, 150) / 2 * RAD), blowAt(q)) > bank + 2) out.turns.add(q.to);
+  }
+  return out;
+}
+
+// ---- The radio and video link ----
+// Terrain between the pilot (goggles and radio about 1.6 m up at the launch point) and the aircraft, along the route that
+// `analyse` worked out. Trees and buildings are not known. Returns {far (m), blocked (Set of leg.to)}.
+function sightLines(plan, res, ground) {
+  const out = { far: res.maxFromHome, blocked: new Set() }, g0 = res.homeElev;
+  if (!plan.home || g0 == null) return out;
+  const samples = res.legs.flatMap((leg) => (leg.after ? [] : leg.samples.map((s) => ({ s, to: leg.to }))));
+  const every = Math.max(1, Math.ceil(samples.length / 200));
+  for (let k = 0; k < samples.length; k += every) {
+    const { s, to } = samples[k], d = metres(plan.home, s);
+    if (d < 100 || out.blocked.has(to)) continue;
+    const n = Math.min(150, Math.ceil(d / 40)), eye = g0 + 1.6, craft = g0 + s.alt;
+    for (let i = 1; i < n; i++) {
+      const f = i / n, g = ground(plan.home.lat + (s.lat - plan.home.lat) * f, plan.home.lon + (s.lon - plan.home.lon) * f);
+      // the earth's curve hides a little too (with the usual bending of radio waves)
+      if (g != null && g + (d * f) * (d * (1 - f)) / (2 * 6371000 * 4 / 3) > eye + (craft - eye) * f + 1) { out.blocked.add(to); break; }
+    }
   }
   return out;
 }
@@ -534,6 +572,6 @@ function fromMission(xml) {
   return { plan, skipped };
 }
 
-const api = { MAX_WPS, KINDS, kindOf, field, clean, lapsOf, metres, bearing, offset, turnRadius, shape, flyBy, compile, endOf, cleanEnd, windTriangle, analyse, fixHeights, reverse, crosses, flightTrack, follow, simplify, toMission, fromMission, itemsXml, ALTUS, perform };
+const api = { MAX_WPS, KINDS, kindOf, field, clean, lapsOf, metres, bearing, offset, turnRadius, shape, flyBy, compile, endOf, cleanEnd, windTriangle, analyse, fixHeights, reverse, crosses, flightTrack, follow, simplify, toMission, fromMission, itemsXml, ALTUS, perform, sightLines };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.PlanCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);
