@@ -32,9 +32,16 @@
     // weather needs the internet, so only the cloud planner has it
     for (const src of ['/weather-core.js', '/weather.js']) { const s = document.createElement('script'); s.src = src; s.async = false; document.body.appendChild(s); }
     const $ = (id) => document.getElementById(id), style = document.createElement('style');
-    style.textContent = '#nav,#chips,#bars,#conn,#fileWarn,#planhere,#cloudcard,#planoffline{display:none!important}header form{margin-left:8px}#pwopen{margin-left:auto;cursor:pointer}#pwbox{border:1px solid var(--out);border-radius:12px;background:Canvas;color:CanvasText;width:min(320px,90vw)}#pwbox form{margin:0;display:grid;gap:10px}#pwbox input{display:block;width:100%;box-sizing:border-box;font:inherit;padding:8px}#pwbox p{margin:0;color:#d93025}';
+    style.textContent = '#nav,#chips,#bars,#conn,#fileWarn,#planhere,#cloudcard,#planoffline{display:none!important}header form{margin-left:8px}#pwopen{cursor:pointer}#pwbox{border:1px solid var(--out);border-radius:12px;background:Canvas;color:CanvasText;width:min(320px,90vw)}#pwbox form{margin:0;display:grid;gap:10px}#pwbox input{display:block;width:100%;box-sizing:border-box;font:inherit;padding:8px}#pwbox p{margin:0;color:#d93025}';
     document.head.appendChild(style);
     document.title = 'Flight plans · MAVLink Hub';
+    // the units switch sits with the dashboard's own chips, which the planner hides; this one stands in for it
+    const units = document.createElement('button'), say = () => (units.textContent = $('units').textContent);
+    units.className = 'chip'; units.style.cursor = 'pointer'; units.style.marginLeft = 'auto';
+    units.onclick = () => { $('units').click(); say(); };
+    let chosen = null; try { chosen = localStorage.getItem('cfg'); } catch (e) {}
+    if (!chosen) $('units').click(); // this planner starts in feet and miles per hour
+    say(); document.querySelector('header').append(units);
     document.querySelector('h1').lastChild.textContent = 'Flight plans';
     $('plansave').textContent = 'Save';
     $('plannedfor').textContent = 'Saved plans are kept in the cloud. On a hub, download them from the Plan tab, then export the mission for INAV.';

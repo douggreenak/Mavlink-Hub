@@ -488,6 +488,12 @@ Choose one under **Click adds**, then click where it goes.
   power used at other speeds and the glide are **estimates**: correct *Take-off weight* and *Amps at cruise* from your
   own aircraft, and treat the results as a guide rather than a promise.
 
+### Simulator
+
+*Simulate* flies the route in 3D View with weight to it: a hand launch, momentum in turns and climbs, and the wind. The
+vertical speed marker (ft/min or m/s) rides a scale banded green, amber and red for what a ZOHD Altus can climb and
+descend, the same limits the flight check uses. These are estimates, not a measured model of your aircraft.
+
 ### Weather (cloud planner only)
 
 *Weather for the flight* needs the internet, so it is in the cloud planner and not on the hub. Set the launch point, pick

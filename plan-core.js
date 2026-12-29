@@ -484,6 +484,95 @@ function perform(plan, res, cfg = {}, air = ALTUS) {
   return out;
 }
 
+// How fast the aircraft can sensibly go up and come down (m/s), as the flight check judges it: cautious above 'climbLow',
+// more than it has above 'climbHit'; faster than it glides above 'diveLow', diving above 'diveHit'. Same cfg as perform.
+function vsLimits(cfg = {}, air = ALTUS) {
+  const speed = cfg.speed || 18, mass = (cfg.weight || air.refMass * 1000) / 1000, sigma = cfg.sigma || 1;
+  const a = ((cfg.amps || air.cruiseAmps) * air.cells * 3.7 - air.idle) / (air.cruise ** 3 + 3 * air.bestSpeed ** 4 / air.cruise), b = 3 * a * air.bestSpeed ** 4;
+  const motor = air.idle + a * sigma * speed ** 3 + b / sigma * (mass / air.refMass) ** 2 / speed;
+  const climb = Math.max(0, air.maxPower - motor) * air.eta / (mass * G), sink = (motor - air.idle) * air.eta / (mass * G);
+  return { climbLow: climb * 0.7, climbHit: climb, diveLow: sink, diveHit: sink * 2 };
+}
+
+// ---- A flight with weight to it, for the simulator ----
+// Flies `track` (from flightTrack) as an autopilot would a small aircraft: hand launched, it gathers speed, rolls at a
+// limited rate, turns only as its bank allows, takes time to start and stop climbing, and is carried by the wind.
+// o: {speed, bank (deg), climbDeg, diveDeg, climbMax, sinkMax (m/s), loiter (m), wind(lat,lon,alt)->{from,speed}, endGround (m)}
+// Returns {total (s), at(t)}: at gives {lat,lon,alt,hdg,crs (deg, running on past 360),roll,pitch (rad),gs,as,vz,thr,k}.
+function flySim(track, o = {}) {
+  const speed = o.speed || 18, bank = clampN(o.bank || 35, 5, 60) * RAD, loiter = o.loiter || 75, STEP = 0.05, KEEP = 2;
+  const home = track[0], kx = R_M * Math.cos(home.lat * RAD), P = track.map((p) => ({ x: (p.lon - home.lon) * kx, y: (p.lat - home.lat) * R_M, h: p.alt }));
+  const cum = [0];
+  for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y));
+  const S = cum[cum.length - 1], end = P[P.length - 1], floor = Math.min(0, o.endGround || 0);
+  // the point `d` metres along the track
+  let hint = 1;
+  const along = (d) => {
+    d = clampN(d, 0, S);
+    while (hint > 1 && cum[hint - 1] > d) hint--;
+    while (hint < P.length - 1 && cum[hint] < d) hint++;
+    const a = P[hint - 1], b = P[hint], f = cum[hint] > cum[hint - 1] ? (d - cum[hint - 1]) / (cum[hint] - cum[hint - 1]) : 1;
+    return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, h: a.h + (b.h - a.h) * f };
+  };
+  const first = along(Math.min(S, 30));
+  let x = 0, y = 0, h = 0, hdg = Math.atan2(first.x, first.y), crs = hdg, roll = 0, pitch = 0.12, v = Math.min(9, speed), vz = 0, thr = 100;
+  let s = 0, k = 1, stuck = 0, finishing = false, wx = 0, wy = 0, gs = v;
+  const rows = [], keep = () => rows.push([x, y, h, hdg / RAD, crs / RAD, roll, pitch, gs, v, vz, thr, k]);
+  const unwrap = (to, from) => from + Math.atan2(Math.sin(to - from), Math.cos(to - from));
+  const most = Math.min(4 * 3600, S / Math.max(2, speed * 0.4) + 600) / STEP;
+  keep();
+  for (let n = 1; n <= most; n++) {
+    if (o.wind && (n - 1) % 20 === 0) { const w = o.wind(home.lat + y / R_M, home.lon + x / kx, h); wx = -w.speed * Math.sin(w.from * RAD); wy = -w.speed * Math.cos(w.from * RAD); }
+    const vx = v * Math.sin(hdg) + wx, vy = v * Math.cos(hdg) + wy;
+    gs = Math.hypot(vx, vy); crs = unwrap(Math.atan2(vx, vy), crs);
+    const L = clampN(gs * 2.2, 30, 120);
+    let aim, wantH, slope = 0;
+    if (!finishing) {
+      // how far along the route: the nearest point of the stretch just ahead, never going back
+      let best = null;
+      for (let i = Math.max(1, k); i < P.length && cum[i - 1] <= s + L * 0.75; i++) {
+        const a = P[i - 1], b = P[i], dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
+        const t = len2 ? clampN(((x - a.x) * dx + (y - a.y) * dy) / len2, 0, 1) : 1, d = Math.hypot(a.x + dx * t - x, a.y + dy * t - y), at = cum[i - 1] + Math.sqrt(len2) * t;
+        if (at >= s - 0.01 && at <= s + L * 0.75 && (!best || d < best.d)) best = { d, at, i };
+      }
+      if (best && best.at > s + 0.05) { s = best.at; k = best.i; stuck = 0; } else if ((stuck += STEP) > 8) { s = Math.min(S, s + gs * STEP); k = Math.max(k, hint); }
+      aim = along(s + L);
+      wantH = along(s + gs * 1.2).h;
+      slope = (along(s + gs * 2.2).h - along(s + gs * 0.2).h) / 2;
+      if (s >= S - 2 || (s > S - L && Math.hypot(end.x - x, end.y - y) < 20)) { finishing = true; k = P.length - 1; }
+    } else {
+      // the route is flown; still high above where it ends, so circle down to it
+      if (h <= end.h + 1.5) break;
+      const around = Math.atan2(x - end.x, y - end.y) + 40 * RAD;
+      aim = { x: end.x + loiter * Math.sin(around), y: end.y + loiter * Math.cos(around) };
+      wantH = end.h; slope = 0;
+    }
+    // steer for a point ahead on the route (L1 guidance), banking no faster than an aircraft can roll
+    const reach = Math.max(15, Math.hypot(aim.x - x, aim.y - y)), off = Math.atan2(Math.sin(Math.atan2(aim.x - x, aim.y - y) - crs), Math.cos(Math.atan2(aim.x - x, aim.y - y) - crs));
+    const pull = 2 * gs * gs / reach * (Math.abs(off) > Math.PI / 2 ? Math.sign(off) || 1 : Math.sin(off));
+    roll += clampN((clampN(Math.atan(pull / G), -bank, bank) - roll) / 0.4, -1.05, 1.05) * STEP;
+    hdg += G * Math.tan(roll) / Math.max(7, v) * STEP;
+    // climb and descent: limited by the aircraft, slower while still gathering speed, and never started at once
+    const ready = clampN((v - 8) / Math.max(1, speed - 8), 0.15, 1);
+    const up = Math.min(o.climbMax || 6, v * Math.sin((o.climbDeg || 20) * RAD)) * ready, down = Math.min(o.sinkMax || 7, v * Math.sin((o.diveDeg || 15) * RAD));
+    const wantVz = clampN((wantH - h) / 2.5 + slope, -down, up);
+    vz += clampN((wantVz - vz) / 1.2, -2.5, 2.5) * STEP;
+    v = Math.max(7, v + clampN((speed - v) / 2.5 - G * vz / Math.max(8, v) * 0.2, -1.5, 2.5) * STEP);
+    pitch += (Math.atan2(vz, Math.max(7, v)) + 0.035 + 0.05 * (1 / Math.cos(roll) - 1) - pitch) * (STEP / 0.4);
+    thr += (clampN(45 + vz * 8 + (speed - v) * 5, 0, 100) - thr) * (STEP / 0.8);
+    x += vx * STEP; y += vy * STEP; h += vz * STEP;
+    if (h < floor) { h = floor; vz = Math.max(0, vz); }
+    if (n % KEEP === 0) keep();
+  }
+  keep();
+  const DT = STEP * KEEP, total = (rows.length - 1) * DT;
+  const at = (t) => {
+    const i = clampN(t / DT, 0, rows.length - 1), a = rows[Math.floor(i)], b = rows[Math.ceil(i)], f = i - Math.floor(i), m = (j) => a[j] + (b[j] - a[j]) * f;
+    return { lat: home.lat + m(1) / R_M, lon: home.lon + m(0) / kx, alt: m(2), hdg: m(3), crs: m(4), roll: m(5), pitch: m(6), gs: m(7), as: m(8), vz: m(9), thr: m(10), k: b[11] };
+  };
+  return { total, at };
+}
+
 // ---- The radio and video link ----
 // Terrain between the pilot (goggles and radio about 1.6 m up at the launch point) and the aircraft, along the route that
 // `analyse` worked out. Trees and buildings are not known. Returns {far (m), blocked (Set of leg.to)}.
@@ -572,6 +661,6 @@ function fromMission(xml) {
   return { plan, skipped };
 }
 
-const api = { MAX_WPS, KINDS, kindOf, field, clean, lapsOf, metres, bearing, offset, turnRadius, shape, flyBy, compile, endOf, cleanEnd, windTriangle, analyse, fixHeights, reverse, crosses, flightTrack, follow, simplify, toMission, fromMission, itemsXml, ALTUS, perform, sightLines };
+const api = { MAX_WPS, KINDS, kindOf, field, clean, lapsOf, metres, bearing, offset, turnRadius, shape, flyBy, compile, endOf, cleanEnd, windTriangle, analyse, fixHeights, reverse, crosses, flightTrack, follow, simplify, toMission, fromMission, itemsXml, ALTUS, perform, sightLines, vsLimits, flySim };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.PlanCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);

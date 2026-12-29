@@ -819,6 +819,9 @@ const deg = (d) => String(Math.round(d) % 360).padStart(3, '0') + '°';
 const unlen = (v) => (imp() ? v / 3.28084 : v);
 const unspd = (v) => (imp() ? v / 2.23694 : v / 3.6);
 
+// The aircraft as set up here, for the climb and descent bands on the flight display and for the simulator.
+const airNow = () => ({ speed: opt.speed, weight: opt.weight, amps: opt.amps, sigma: wx()?.sigma });
+window.planAir = () => (opt.aircraft === 'altus' ? C.vsLimits(airNow()) : null);
 const perf = () => (opt.aircraft === 'altus' && res.legs.length ? C.perform(plan, res, { ...sums(), weight: opt.weight, packs: opt.packs, mah: opt.mah, amps: opt.amps, extra: opt.extra, sigma: wx()?.sigma, derate: wx()?.derate }) : null);
 // The terrain between the pilot and the aircraft: worked out once for each set of sums.
 const sights = new WeakMap();
@@ -1257,24 +1260,16 @@ function startSim() {
   const eg = C.endOf(plan) && groundAt(plan.end.lat, plan.end.lon), hg = groundAt(plan.home.lat, plan.home.lon);
   const pts = C.flightTrack(plan, { ...sums(), endGround: eg != null && hg != null ? eg - hg : 0 });
   if (pts.length < 2) return say('There is nothing to fly yet');
-  let total = 0, course = bearing(pts[0], pts[1]);
-  const legs = [];
-  for (let k = 1; k < pts.length; k++) {
-    const a = pts[k - 1], b = pts[k], len = metres(a, b), rise = b.alt - a.alt;
-    if (len > 1) course = bearing(a, b);
-    const w = wx()?.wind.at((a.lat + b.lat) / 2, (a.lon + b.lon) / 2, (a.alt + b.alt) / 2) || { from: opt.windFrom, speed: opt.wind };
-    const gs = C.windTriangle(course, opt.speed, w.from, w.speed).gs || opt.speed * 0.2;
-    const time = Math.max(len / gs, Math.abs(rise) / 4);
-    if (time < 0.01) continue;
-    legs.push({ a, b, course, start: total, time, gs: len / time, climb: rise / time, item: b.item }); total += time;
-  }
-  if (!legs.length) return say('There is nothing to fly yet');
+  const lim = C.vsLimits(airNow()), w = wx()?.wind;
+  const flight = C.flySim(pts, { speed: opt.speed, bank: opt.bank, loiter: opt.loiter, climbDeg: opt.climb, climbMax: lim.climbHit, sinkMax: lim.diveHit,
+    endGround: eg != null && hg != null ? eg - hg : 0, wind: w ? w.at : () => ({ from: opt.windFrom, speed: opt.wind }) });
+  if (!(flight.total > 1)) return say('There is nothing to fly yet');
   resetData(); closeMenu();
-  sim = { pts, legs, total, t: 0, k: 0, playing: true, rate: +$('simrate').value, hdg: legs[0].course, roll: 0, pitch: 0, last: performance.now(), home: { ...plan.home }, trail: -1 };
+  sim = { pts, flight, total: flight.total, t: 0, playing: true, rate: +$('simrate').value, last: performance.now(), home: { ...plan.home }, trail: -1, jumped: true };
   document.querySelector('[data-v=synth3d]').click();
   document.body.classList.add('simming'); document.activeElement?.blur?.();
   $('simplay').textContent = 'Pause';
-  requestAnimationFrame(simFrame);
+  requestAnimationFrame(simWatch);
 }
 function stopSim(why) {
   if (!sim) return;
@@ -1283,57 +1278,56 @@ function stopSim(why) {
   if (view === 'synth3d') document.querySelector('[data-v=plan]').click();
   if (why) say(why, 6000);
 }
-function seek(t) { sim.t = clamp(t, 0, sim.total); sim.k = 0; sim.jumped = true; }
-function simFrame(now) {
+function seek(t) { sim.t = clamp(t, 0, sim.total); sim.jumped = true; }
+// The 3D view moves the flight on as it draws each frame, so the picture and the aircraft never disagree. This only
+// watches for the view being left, and keeps time if the view cannot draw.
+function simWatch(now) {
   if (!sim) return;
   if (view !== 'synth3d') return stopSim();
-  requestAnimationFrame(simFrame);
-  const real = Math.min(0.5, (now - sim.last) / 1000); sim.last = now;
-  const loading = getComputedStyle($('v3dLoad')).display !== 'none', dt = sim.playing && !loading ? real * sim.rate : 0;
-  sim.t = Math.min(sim.total, sim.t + dt);
-  while (sim.k < sim.legs.length - 1 && sim.legs[sim.k + 1].start <= sim.t) sim.k++;
-  const leg = sim.legs[sim.k], f = clamp((sim.t - leg.start) / leg.time, 0, 1);
-  const lat = leg.a.lat + (leg.b.lat - leg.a.lat) * f, lon = leg.a.lon + (leg.b.lon - leg.a.lon) * f, alt = leg.a.alt + (leg.b.alt - leg.a.alt) * f;
-  // the aircraft rolls into its turns and noses up in a climb, rather than snapping from leg to leg
-  const turn = ((leg.course - sim.hdg + 540) % 360) - 180, ease = sim.jumped ? 1 : 1 - Math.exp(-dt * 1.6), step = turn * ease;
-  sim.hdg = (sim.hdg + step + 360) % 360;
-  const rate = dt > 0 && !sim.jumped ? step / dt : 0, limit = opt.bank * RAD;
-  sim.roll += ((dt > 0 ? clamp(Math.atan(leg.gs * rate * RAD / 9.81), -limit, limit) : sim.roll) - sim.roll) * (1 - Math.exp(-real * 5));
-  sim.pitch += (Math.atan2(leg.climb, Math.max(5, leg.gs)) - sim.pitch) * (1 - Math.exp(-real * 3));
+  requestAnimationFrame(simWatch);
+  if (now - sim.last > 400) simTick();
+}
+function simTick() {
+  if (!sim) return;
+  const now = performance.now(), real = Math.min(0.5, Math.max(0, (now - sim.last) / 1000)); sim.last = now;
+  const loading = $('v3dLoad').style.display !== 'none';
+  sim.t = Math.min(sim.total, sim.t + (sim.playing && !loading ? real * sim.rate : 0));
+  const f = sim.flight.at(sim.t), before = sim.flight.at(sim.t - 0.5), wrap = (d) => ((d % 360) + 360) % 360;
+  const rate = sim.t > 0.5 ? (f.hdg - before.hdg) / 0.5 : 0, crs = wrap(f.crs);
   const ms = Date.now();
-  Object.assign(Z, { lat, lon, alt, hdg: sim.hdg, crs: sim.hdg, roll: sim.roll, pitch: sim.pitch, gs: leg.gs, as: opt.speed, climb: leg.climb, thr: clamp(45 + leg.climb * 8, 0, 100), vn: leg.gs * Math.cos(sim.hdg * RAD), ve: leg.gs * Math.sin(sim.hdg * RAD), trate: rate });
+  Object.assign(Z, { lat: f.lat, lon: f.lon, alt: f.alt, hdg: wrap(f.hdg), crs, roll: f.roll, pitch: f.pitch, gs: f.gs, as: f.as, climb: f.vz, thr: f.thr, vn: f.gs * Math.cos(crs * RAD), ve: f.gs * Math.sin(crs * RAD), trate: rate, crm: rate });
   Home = sim.home; lastRx = ms;
   const msg = (f2) => ({ f: f2, t: ms, t0: ms - 1000, n: 2 });
   V.HEARTBEAT = msg({ base_mode: 128 | 1, type: 1, autopilot: 3, custom_mode: 10, system_status: 4 });
-  V.GPS_RAW_INT = msg({ fix_type: 3, satellites_visible: 16, eph: 70, lat: lat * 1e7, lon: lon * 1e7 });
+  V.GPS_RAW_INT = msg({ fix_type: 3, satellites_visible: 16, eph: 70, lat: f.lat * 1e7, lon: f.lon * 1e7 });
   St.armed = true; St.t0 = ms - sim.t * 1000; St.t1 = null;
   if (sim.jumped) { P.length = 0; trackVer++; sim.trail = -1; sim.jumped = false; }
-  if (sim.t - sim.trail > 0.6) { sim.trail = sim.t; addP(lat, lon, alt); }
-  const finish = C.endOf(plan), to = leg.item >= 0 ? plan.wps[leg.item] : finish || sim.home;
-  $('simnext').textContent = sim.t >= sim.total ? 'Arrived' : to ? `Next: ${leg.item >= 0 ? leg.item + 1 + ' ' + (KINDS[kindOf(to)].tag || '').toLowerCase() : finish ? 'end point' : 'launch'} · ${fmtD(metres({ lat, lon }, to))}` : '';
+  if (sim.t - sim.trail > 0.6) { sim.trail = sim.t; addP(f.lat, f.lon, f.alt); }
+  const item = sim.pts[f.k]?.item ?? -1, finish = C.endOf(plan), to = item >= 0 ? plan.wps[item] : finish || sim.home;
+  $('simnext').textContent = sim.t >= sim.total ? 'Arrived' : to ? `Next: ${item >= 0 ? item + 1 + ' ' + (KINDS[kindOf(to)].tag || '').toLowerCase() : finish ? 'end point' : 'launch'} · ${fmtD(metres(f, to))}` : '';
   $('simtime').textContent = fmtT(sim.t) + ' / ' + fmtT(sim.total);
   if (document.activeElement !== $('simpos')) $('simpos').value = Math.round(sim.t / sim.total * 1000);
   if (sim.t >= sim.total && sim.playing) { sim.playing = false; $('simplay').textContent = 'Replay'; }
-  drawSimRoute(lat, lon);
 }
 // The planned route and its numbered points, drawn over the 3D view with the same camera.
-function drawSimRoute(lat0, lon0) {
-  const c = $('simov'), m = window.v3dVP, w = c.clientWidth, h = c.clientHeight, dpr = window.devicePixelRatio || 1;
+function drawSimRoute() {
+  const c = $('simov'), m = window.v3dVP, w = c.clientWidth, h = c.clientHeight, dpr = v3dDpr();
   if (!m || !w) return;
   if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
   const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
   const home = sim.home, kx = R_M * Math.cos(home.lat * RAD);
   const clip = (p) => { const x = (p.lon - home.lon) * kx, y = p.alt, z = (p.lat - home.lat) * R_M; return [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[3] * x + m[7] * y + m[11] * z + m[15]]; };
   const scr = (q) => [(q[0] / q[2] + 1) / 2 * w, (1 - q[1] / q[2]) / 2 * h];
-  g.lineCap = 'round'; g.lineWidth = 3;
-  sim.legs.forEach((leg, k) => {
-    if (metres({ lat: lat0, lon: lon0 }, leg.a) < 25 && metres({ lat: lat0, lon: lon0 }, leg.b) < 25) return; // not through the aircraft itself
-    let a = clip(leg.a), b = clip(leg.b);
-    if (a[2] < 1 && b[2] < 1) return;
-    if (a[2] < 1 || b[2] < 1) { const f = (1 - a[2]) / (b[2] - a[2]), mid = a.map((v, i) => v + (b[i] - v) * f); if (a[2] < 1) a = mid; else b = mid; }
-    g.strokeStyle = k < sim.k ? 'rgba(255,255,255,.28)' : 'rgba(255,134,226,.9)';
-    g.beginPath(); g.moveTo(...scr(a)); g.lineTo(...scr(b)); g.stroke();
-  });
+  g.lineCap = g.lineJoin = 'round';
+  const planned = sim.pts.map(clip);
+  g.setLineDash([6, 8]); strokeClipped(g, planned, scr, 'rgba(255,255,255,.45)', 1.5); g.setLineDash([]);
+  // the way the aircraft really goes, a smooth curve: finely near it, more coarsely far off
+  const ahead = [], behind = [];
+  for (let t = sim.t + 0.8; t < sim.total && ahead.length < 1500; t += t - sim.t < 45 ? 0.25 : 1.5) ahead.push(clip(sim.flight.at(t)));
+  for (let t = Math.max(0, sim.t - 25); t < sim.t - 0.8; t += 0.25) behind.push(clip(sim.flight.at(t)));
+  strokeClipped(g, behind, scr, 'rgba(255,255,255,.35)', 2.5);
+  strokeClipped(g, ahead, scr, 'rgba(20,10,30,.45)', 6);
+  strokeClipped(g, ahead, scr, 'rgba(255,134,226,.95)', 3);
   g.font = '600 12px system-ui,"Segoe UI",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
   [...plan.wps, ...(C.endOf(plan) ? [plan.end] : [])].forEach((p, i) => {
     const q = clip(p); if (q[2] < 30 || i > 120) return;
@@ -1341,6 +1335,20 @@ function drawSimRoute(lat0, lon0) {
     g.beginPath(); g.arc(x, y, 10, 0, 7); g.fillStyle = 'rgba(123,31,162,.9)'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.stroke();
     g.fillStyle = '#fff'; g.fillText(p === plan.end ? 'E' : i + 1, x, y + 0.5);
   });
+}
+// One unbroken line through points in clip space, cut cleanly where it passes behind the camera.
+function strokeClipped(g, pts, scr, colour, width) {
+  const NEAR = 2, cut = (a, b) => { const f = (NEAR - a[2]) / (b[2] - a[2]); return a.map((v, i) => v + (b[i] - v) * f); };
+  g.beginPath(); g.strokeStyle = colour; g.lineWidth = width;
+  let drawing = false;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i], q = pts[i - 1];
+    if (p[2] >= NEAR) {
+      if (!drawing) { if (q) { g.moveTo(...scr(cut(q, p))); g.lineTo(...scr(p)); } else g.moveTo(...scr(p)); drawing = true; }
+      else g.lineTo(...scr(p));
+    } else if (drawing) { g.lineTo(...scr(cut(q, p))); drawing = false; }
+  }
+  g.stroke();
 }
 // ---- Following a plan in flight: the chosen route and the path flown, drawn over 3D Vision ----
 // Only a picture: nothing is sent to the aircraft, and it works in any flight mode. What is shown is chosen on each device
@@ -1374,7 +1382,8 @@ function followText(f, p) {
 // Called by 3D Vision each frame, after it has drawn the world.
 function drawFollow() {
   const note = $('v3dFollow');
-  if (sim || !(flyRoute || fly.trail)) { note.style.display = 'none'; if (!sim) clearCanvas($('simov')); return; }
+  if (sim) { note.style.display = 'none'; drawSimRoute(); return; }
+  if (!(flyRoute || fly.trail)) { note.style.display = 'none'; clearCanvas($('simov')); return; }
   const c = $('simov'), m = window.v3dVP, w = c.clientWidth, h = c.clientHeight, dpr = window.devicePixelRatio || 1;
   const org = Home || (P.length ? { lat: P[0][0], lon: P[0][1] } : null);
   if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
@@ -1432,7 +1441,7 @@ function drawInset(g, w, h, here, trail) {
 }
 const clearCanvas = (c) => c.getContext('2d').clearRect(0, 0, c.width, c.height);
 function initFollow() {
-  window.planFollow = { draw: drawFollow };
+  window.planFollow = { tick: simTick, draw: drawFollow };
   if (window.CLOUD) return;
   $('v3dRoute').onchange = () => { fly.id = $('v3dRoute').value; $('v3dRoute').blur(); keepFly(); flyRoute = null; followShown(); loadFollow(); };
   $('v3dTrail').onclick = () => { fly.trail = !fly.trail; keepFly(); followShown(); };
