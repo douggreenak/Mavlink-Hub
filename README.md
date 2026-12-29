@@ -220,6 +220,7 @@ window. Open it again at any time: it finds the running hub and just shows the w
 - **Aircraft link.** Whether the radio is sending: "Waiting for the aircraft", "Receiving telemetry" with packets and
   kilobytes a second, or "Telemetry stopped" if the link drops, with a plain hint about what to check.
 - **Open the dashboard** opens it in your normal browser, and shows how many screens are watching.
+- **Wi-Fi network from this computer.** Makes this computer its own network, for places with no router (below).
 - **Phones and other laptops.** A QR code and the addresses to type, each with a Copy button. Click an address to
   make the QR code point at it (useful when the laptop has both Wi-Fi and Ethernet).
 - **Tools.** Open the saved-maps folder or the folder for your own airspace files, and show the hub's log. (To try things
@@ -500,6 +501,24 @@ countries, or for places you want to avoid (a neighbour, a school), put GeoJSON 
 the saved-maps folder (the Airspace panel shows the exact path). Polygons work, and a point with a `radius_m` property becomes
 a circle. Optional properties: `name`, `kind` (`restricted`, `prohibited`, `warning`, `class-d`...; anything else is
 drawn as "your own area"), `floor`, `ceiling` (feet) and `note`. `AIRSPACE=off` stops the hub fetching anything.
+
+## A network of its own, in the field
+
+Where there is no router, press **Create network** in the launcher window. Phones and laptops join by scanning the code
+(or with the name and password shown, which you can change), then open the address the window gives. It turns off when
+you stop the hub.
+
+| System | How it works | Worth knowing |
+| --- | --- | --- |
+| Windows 10 and 11 | Windows' Mobile hotspot; with no internet connection to share, a Wi-Fi Direct network instead | Mobile hotspot keeps the name and password you use here |
+| Linux | NetworkManager's hotspot (2.4 GHz) | The computer leaves its current Wi-Fi meanwhile. It may ask for your password. Needs `dnsmasq-base`; if you run a firewall, allow UDP 67 as well as the ports above |
+| macOS | Not possible for an app: the button opens **Sharing** settings | Internet Sharing can be unreliable with nothing to share; a small travel router is the sure way |
+
+It needs a Wi-Fi adapter that can act as an access point, as most can.
+
+**For the aircraft's radio to use it,** give your ELRS TX backpack this network's name and password as its *Home Network*
+(set in ExpressLRS Configurator when you flash it). The backpack then joins the hub's network and sends MAVLink to UDP
+port 14550.
 
 ## INAV over ELRS
 

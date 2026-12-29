@@ -10,6 +10,8 @@
 //     cannot make your browser press Stop.
 const fs = require('fs'), path = require('path'), { spawn, execFile } = require('child_process'), { pipeline } = require('stream');
 
+const { createHotspot } = require('./hotspot.js');
+
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
 // Returns a reason to refuse the request, or null if it is fine.
@@ -68,6 +70,7 @@ function createLauncherApi(o) {
       telemetry: { packets: s.packets, bytes: s.bytes, pps: +rate.pps.toFixed(1), bps: Math.round(rate.bps), lastAgoMs: s.last ? t - s.last : null },
       units: i.units, viewers: i.viewers, dataDir: i.dataDir, airspaceDir: i.airspaceDir, hasLog: !!i.logFile,
       testFlight: { running: !!flight, profile: flight ? flight.profile : null }, profiles, update: updater ? updater.state() : null, firewall: { ...fwState },
+      wifi: hotspot.state(),
     };
   }
   const json = (res, code, o2) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(o2)); };
@@ -80,6 +83,8 @@ function createLauncherApi(o) {
   const fw = o.firewall !== undefined ? o.firewall : (process.platform === 'win32' ? windowsFirewall() : null);
   const fwState = { supported: !!fw, allowed: null }; let fwTimer = null;
   const fwRefresh = () => { if (!fw) return Promise.resolve(); return Promise.resolve(fw.status()).then((a) => { if (fwState.allowed !== a) { fwState.allowed = a; push(); } }, () => {}); };
+  // This computer's own Wi-Fi network (hotspot.js). Looked at again while a window is open, as it can be changed outside the app.
+  const hotspot = o.hotspot || createHotspot({ dataDir: dir, onChange: () => push() }); let wifiTimer = null;
   const updater = o.updater ? o.updater({ onChange: push, quit }) : null;   // checks GitHub for a newer version, installs it on request
   function maybeQuit() {
     // Closing the window stops the hub (after a short grace so a reload or a second window opening does not). A hub that no
@@ -99,6 +104,7 @@ function createLauncherApi(o) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
       res._port = port; clients.add(res); everConnected = true; clearTimeout(graceT);
       if (updater) updater.checkIfStale();
+      hotspot.refresh(); if (!wifiTimer) { wifiTimer = setInterval(() => { if (clients.size) hotspot.refresh(); }, 20000); wifiTimer.unref(); }
       fwRefresh(); if (fw && !fwTimer) { fwTimer = setInterval(fwRefresh, 15000); fwTimer.unref(); }
       res.write(`data: ${JSON.stringify(snapshot(port))}\n\n`);
       if (!timer) { timer = setInterval(push, 1000); timer.unref(); }
@@ -142,6 +148,12 @@ function createLauncherApi(o) {
         if (!o.setUnits || !o.setUnits(body.units)) return json(res, 400, { error: 'Unknown units' });
         push(); return json(res, 200, { ok: true, units: body.units });
       }
+      if (url === '/launcher/wifi') {
+        if (body.action === 'settings' && hotspot.settingsUrl) { open('release', hotspot.settingsUrl); return json(res, 200, { ok: true }); }
+        if (body.action === 'start') { hotspot.start(body.ssid, body.password).then(() => json(res, 200, { ok: true }), (e) => json(res, 409, { error: e.message })); return; }
+        if (body.action === 'stop') { hotspot.stop().then(() => json(res, 200, { ok: true })); return; }
+        return json(res, 400, { error: 'Unknown action' });
+      }
       if (url === '/launcher/firewall') {
         if (!fw) return json(res, 400, { error: 'Not needed on this computer' });
         fw.allow(); let n = 0; const t = setInterval(() => { fwRefresh(); if (fwState.allowed || ++n > 20) clearInterval(t); }, 2000); t.unref();   // watch for the answer to the prompt
@@ -154,6 +166,8 @@ function createLauncherApi(o) {
   }
 
   function shutdown() {
+    hotspot.release();
+    clearInterval(wifiTimer); wifiTimer = null;
     clearInterval(fwTimer); fwTimer = null;
     clearInterval(timer); clearTimeout(graceT); timer = null;
     for (const c of clients) c.destroy(); clients.clear();

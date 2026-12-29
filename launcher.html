@@ -36,6 +36,10 @@ button:focus-visible,select:focus-visible{outline:2px solid var(--p);outline-off
 .share{display:flex;gap:14px;align-items:flex-start}
 #qr{width:112px;height:112px;flex:none;background:#fff;border-radius:10px;padding:6px;border:1px solid var(--out)}
 #qr svg{width:100%;height:100%;display:block}
+#wifiqr{width:112px;height:112px;flex:none;background:#fff;border-radius:10px;padding:6px;border:1px solid var(--out)}#wifiqr svg{width:100%;height:100%;display:block}
+.field{display:block;font-size:12.5px;color:var(--mute);margin-bottom:6px}
+.field input{display:block;width:100%;font:inherit;font-size:14px;font-weight:500;padding:6px 10px;border-radius:8px;border:1px solid var(--out);background:var(--sl);color:var(--ink);user-select:text}
+.field input:read-only{background:var(--sh)}
 .addrs{flex:1;min-width:0;display:grid;gap:6px}
 .addr{display:flex;gap:6px;align-items:center;background:var(--sh);border:1.5px solid transparent;border-radius:10px;padding:5px 6px 5px 11px;cursor:pointer}
 .addr.sel{border-color:var(--p)}
@@ -69,6 +73,27 @@ pre{margin:10px 0 0;max-height:190px;overflow:auto;background:var(--sh);border-r
   <div class="meta" id="lmeta"></div>
   <div class="hint" id="lhint" style="display:none"></div>
   <div class="row" style="margin-top:12px"><button class="primary" id="opendash">Open the dashboard</button><span class="meta" id="viewers" style="margin:0"></span></div>
+ </section>
+
+ <section class="card" id="wificard">
+  <h2>Wi-Fi network from this computer</h2>
+  <div id="wifiman" style="display:none">
+   <div class="meta" style="margin:0 0 8px">macOS only lets you do this yourself: in <b>Sharing</b>, set up <b>Internet Sharing</b> to share over <b>Wi-Fi</b> (set a name and password there), then switch it on. It may not work without another connection to share; a travel router is the reliable way.</div>
+   <button id="wifiset2">Open Sharing settings</button>
+  </div>
+  <div id="wifiauto" style="display:none">
+   <div class="meta" id="wifiintro" style="margin:0 0 10px">No router where you fly? Make one here and join it from phones, laptops and the aircraft's radio.</div>
+   <div class="share">
+    <div id="wifiqr" aria-label="QR code that joins the network" style="display:none"></div>
+    <div style="flex:1;min-width:0">
+     <label class="field">Network name <input type="text" id="wifiname" maxlength="32" autocomplete="off" spellcheck="false"></label>
+     <label class="field">Password <input type="text" id="wifipass" maxlength="63" autocomplete="off" spellcheck="false"></label>
+    </div>
+   </div>
+   <div class="hint" id="wifion" style="display:none"></div>
+   <div class="meta bad" id="wifierr" style="display:none;margin-top:8px"></div>
+   <div class="row" style="margin-top:10px"><button class="primary" id="wifigo">Create network</button><button id="wifiset" style="display:none">Windows hotspot settings</button></div>
+  </div>
  </section>
 
  <section class="card">
@@ -128,15 +153,50 @@ pre{margin:10px 0 0;max-height:190px;overflow:auto;background:var(--sh);border-r
 <script>
 const $=id=>document.getElementById(id);
 const api=(path,body)=>fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Launcher':'1'},body:JSON.stringify(body||{})}).then(r=>r.json());
-let cur=null,sel=null,qrFor=null,stopping=false;
+let cur=null,sel=null,qrFor=null,stopping=false,wifiWasOn=false;
 const fmtUp=s=>s<90?s+' s':s<5400?Math.round(s/60)+' min':Math.floor(s/3600)+' h '+Math.round((s%3600)/60)+' min';
+function qrSVG(text){
+ qrcode.stringToBytes=qrcode.stringToBytesFuncs['UTF-8'];
+ const q=qrcode(0,'M');q.addData(text);q.make();const n=q.getModuleCount(),m=2;let d='';
+ for(let r=0;r<n;r++)for(let c=0;c<n;c++)if(q.isDark(r,c))d+=`M${c+m} ${r+m}h1v1h-1z`;
+ return `<svg viewBox="0 0 ${n+2*m} ${n+2*m}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
+}
 function drawQR(url){
  if(qrFor===url)return;qrFor=url;
- if(typeof qrcode!=='function'||!url){$('qr').innerHTML='';return}
- const q=qrcode(0,'M');q.addData(url);q.make();const n=q.getModuleCount(),m=2;let d='';
- for(let r=0;r<n;r++)for(let c=0;c<n;c++)if(q.isDark(r,c))d+=`M${c+m} ${r+m}h1v1h-1z`;
- $('qr').innerHTML=`<svg viewBox="0 0 ${n+2*m} ${n+2*m}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
+ $('qr').innerHTML=typeof qrcode==='function'&&url?qrSVG(url):'';
 }
+// ---- This computer's own Wi-Fi network ----
+let wifiQrFor=null,wifiEdited=false;
+function renderWifi(s){
+ const w=s.wifi;$('wificard').style.display=w?'':'none';if(!w)return;
+ $('wifiman').style.display=w.supported?'none':'';$('wifiauto').style.display=w.supported?'':'none';
+ if(!w.supported){$('wificard').style.display=w.settings?'':'none';return}
+ const name=$('wifiname'),pass=$('wifipass');
+ if(!wifiEdited){name.value=w.ssid;pass.value=w.password}
+ name.readOnly=pass.readOnly=w.on||w.busy;
+ $('wifigo').textContent=w.busy?'Working…':w.on?'Turn the network off':'Create network';
+ $('wifigo').className=w.on?'danger':'primary';$('wifigo').disabled=w.busy;
+ $('wifiintro').style.display=w.on?'none':'';
+ $('wifiset').style.display=w.settings&&w.error?'':'none';
+ $('wifierr').style.display=w.error?'':'none';$('wifierr').textContent=w.error;
+ $('wifiqr').style.display=w.on?'':'none';
+ if(w.on){
+  const code='WIFI:T:WPA;S:'+w.ssid.replace(/([\\;,:"])/g,'\\$1')+';P:'+w.password.replace(/([\\;,:"])/g,'\\$1')+';;';
+  if(code!==wifiQrFor){wifiQrFor=code;$('wifiqr').innerHTML=qrSVG(code)}
+ }
+ const box=$('wifion'),url=w.address?'http://'+w.address+':'+s.webPort:'';
+ box.style.display=w.on?'':'none';
+ if(w.on)box.textContent='The network is on. Scan the code to join it'+(url?', then open '+url+' (also in the list below).':'.')+' It turns off when you stop the hub.';
+ else if(w.leaves&&!w.error){box.style.display='';box.textContent='This computer will leave “'+w.leaves+'” while its own network is on, so it has no internet unless it also has a cable.'}
+}
+for(const id of['wifiname','wifipass'])$(id).oninput=()=>{wifiEdited=true};
+$('wifigo').onclick=()=>{
+ const w=cur.wifi;if(w.busy)return;
+ $('wifigo').disabled=true;$('wifigo').textContent='Working…';
+ if(w.on)api('/launcher/wifi',{action:'stop'});
+ else api('/launcher/wifi',{action:'start',ssid:$('wifiname').value,password:$('wifipass').value}).then(r=>{if(r.ok)wifiEdited=false;else{$('wifierr').style.display='';$('wifierr').textContent=r.error}});
+};
+$('wifiset').onclick=$('wifiset2').onclick=()=>api('/launcher/wifi',{action:'settings'});
 async function copy(text,btn){
  try{await navigator.clipboard.writeText(text)}catch(e){const t=document.createElement('textarea');t.value=text;document.body.appendChild(t);t.select();try{document.execCommand('copy')}catch(x){}t.remove()}
  const o=btn.textContent;btn.textContent='Copied';setTimeout(()=>btn.textContent=o,1200);
@@ -152,10 +212,13 @@ function render(s){
   :t.packets?`Last packet ${Math.round(t.lastAgoMs/1000)} s ago. Listening on UDP port ${s.udpPort}.`:`Listening on UDP port ${s.udpPort}.`;
  const h=$('lhint');
  if(live)h.style.display='none';
- else{h.style.display='block';h.textContent=t.packets?'The link dropped. Check the aircraft and radio are on, and this computer is still on the same Wi-Fi.':'Power up the aircraft and radio, with this computer on the same Wi-Fi as the ELRS backpack. Or try Demo mode on the dashboard.'}
+ else{h.style.display='block';h.textContent=t.packets?'The link dropped. Check the aircraft and radio are on, and this computer is still on the same Wi-Fi.':'Power up the aircraft and radio, with this computer and the ELRS backpack on the same Wi-Fi (yours, or the one made below). Or try Demo mode on the dashboard.'}
  $('viewers').textContent=s.viewers?`${s.viewers} screen${s.viewers>1?'s':''} watching`:'No screens watching yet';
  // addresses
  const urls=s.urls.length?s.urls:[];
+ // when this computer's own network comes on, the phone code points at it
+ const own=s.wifi&&s.wifi.on&&urls.find(u=>u.includes('//'+s.wifi.address+':'));
+ if(own&&!wifiWasOn){sel=own;wifiWasOn=true}else if(!own)wifiWasOn=false;
  if(!sel||!urls.includes(sel))sel=urls[0]||null;
  $('addrs').innerHTML=urls.length?'':'<div class="meta" style="margin:0">No network address found. Is Wi-Fi on?</div>';
  for(const u of urls){
@@ -168,6 +231,7 @@ function render(s){
  if(document.activeElement!==$('units'))$('units').value=s.units||'metric';
  $('showlog').style.display=s.hasLog?'':'none';
  $('dir').textContent='Saved maps and settings: '+s.dataDir;
+ renderWifi(s);
  renderUpdate(s);
  renderFw(s);
 }

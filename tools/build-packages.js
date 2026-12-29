@@ -25,12 +25,12 @@ const ROOT = path.join(__dirname, '..'), DIST = path.join(ROOT, 'dist'), CACHE =
 const TOP = 'MAVLink Hub';                                              // the folder people get when they unzip
 
 // What goes into a package. Tests, docs, screenshots and build tools stay out.
-const APP_FILES = ['server.js', 'airspace.js', 'updater.js', 'launcher.js', 'launcher-api.js', 'launcher.html', 'index.html', 'plan.js', 'plan-core.js', 'plan-store.js', 'backup.js', 'buildings.js', 'package.json', 'hub.env.example'];
+const APP_FILES = ['server.js', 'airspace.js', 'updater.js', 'launcher.js', 'launcher-api.js', 'launcher.html', 'index.html', 'plan.js', 'plan-core.js', 'plan-store.js', 'backup.js', 'buildings.js', 'hotspot.js', 'package.json', 'hub.env.example'];
 const APP_DIRS = ['vendor', 'assets', 'sim'];
 // Windows: the app sits in the folder with the launcher. Mac: everything lives INSIDE MAVLink Hub.app (see MAC_APP), so
 // macOS can run it from anywhere, including the random read-only copy it makes of a freshly downloaded app.
 const PLATFORM_FILES = {
-  windows: ['MAVLink Hub.bat', 'launcher.ps1', 'Create desktop shortcut.bat', 'start.bat'],
+  windows: ['MAVLink Hub.bat', 'launcher.ps1', 'hotspot.ps1', 'Create desktop shortcut.bat', 'start.bat'],
   mac: ['MAVLink Hub.app'],
   linux: ['linux/mavlink-hub'],                        // copied to the top of the package; linux/install.sh goes in front of it
 };

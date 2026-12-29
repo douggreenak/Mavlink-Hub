@@ -21,12 +21,12 @@ test('Node download helpers: checksum list, LTS choice, archive names', () => {
 });
 
 const MAC_APP = B.MAC_APP, MAC_RES = B.MAC_RES;
-const CORE = ['server.js', 'airspace.js', 'updater.js', 'launcher.js', 'launcher-api.js', 'launcher.html', 'index.html', 'plan.js', 'plan-core.js', 'plan-store.js', 'backup.js', 'buildings.js', 'package.json', 'hub.env.example', 'vendor/leaflet.js', 'vendor/qrcode.js', 'assets/icon.png', 'sim/inav-sim.js', 'sim/mavlink.js'];
+const CORE = ['server.js', 'airspace.js', 'updater.js', 'launcher.js', 'launcher-api.js', 'launcher.html', 'index.html', 'plan.js', 'plan-core.js', 'plan-store.js', 'backup.js', 'buildings.js', 'hotspot.js', 'package.json', 'hub.env.example', 'vendor/leaflet.js', 'vendor/qrcode.js', 'assets/icon.png', 'sim/inav-sim.js', 'sim/mavlink.js'];
 const STRAY = (f) => /(^|\/)(test|docs|tools|\.git|\.github|\.claude|dist|node_modules)\//.test(f) || /\.test\.js$|README\.md$|\.DS_Store/.test(f);
 
 test('each package holds the app and its own launchers, and nothing else (no tests, docs, build tools or other system\'s files)', () => {
   const win = B.assemble({ platform: 'windows', outDir: path.join(tmp(), 'w') }), mac = B.assemble({ platform: 'mac', outDir: path.join(tmp(), 'm') });
-  for (const f of [...CORE, 'Read me first.txt', 'MAVLink Hub.bat', 'launcher.ps1', 'Create desktop shortcut.bat', 'start.bat', 'assets/hub.ico']) assert.ok(has(win, f), 'Windows is missing ' + f);
+  for (const f of [...CORE, 'Read me first.txt', 'MAVLink Hub.bat', 'launcher.ps1', 'hotspot.ps1', 'Create desktop shortcut.bat', 'start.bat', 'assets/hub.ico']) assert.ok(has(win, f), 'Windows is missing ' + f);
   assert.ok(!win.some((f) => f.startsWith('MAVLink Hub.app') || f === 'start.command'), 'no Mac launcher in the Windows package');
   for (const f of CORE) assert.ok(has(mac, MAC_RES + '/app/' + f), 'the Mac app is missing ' + f);
   for (const f of [MAC_APP + '/Contents/Info.plist', MAC_APP + '/Contents/MacOS/MAVLink Hub', MAC_RES + '/hub.icns', 'Read me first.txt']) assert.ok(has(mac, f), 'Mac is missing ' + f);

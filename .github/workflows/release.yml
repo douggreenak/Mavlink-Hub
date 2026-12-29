@@ -19,6 +19,19 @@ jobs:
         with:
           node-version: 'lts/*'
       - run: node tools/build-packages.js --build-exe "dist-exe/MAVLink Hub.exe"
+      # A build machine has no Wi-Fi, so no network comes up; this shows the script loads Windows' networking parts and answers properly.
+      - name: The Wi-Fi script runs on real Windows
+        shell: powershell
+        run: |
+          $env:HUB_WIFI_SSID = 'BuildTest'; $env:HUB_WIFI_PASS = 'buildtest123'; $env:HUB_PID = '999999'
+          foreach ($a in 'status', 'start', 'stop', 'serve') {
+            $out = powershell -NoProfile -ExecutionPolicy Bypass -File hotspot.ps1 -Action $a
+            Write-Host "$a -> $out"
+            $answer = $out | Select-Object -Last 1 | ConvertFrom-Json
+            if ($null -eq $answer.ok) { throw "no answer from $a" }
+            if ($a -eq 'status' -and -not $answer.ok) { throw "status failed: $($answer.error)" }
+          }
+          exit 0
       - uses: actions/upload-artifact@v4
         with:
           name: windows-app
