@@ -78,13 +78,25 @@ if (str_starts_with($path, '/hub/')) {
   send(404, ['error' => 'No such page']);
 }
 
+// Tiles go straight from their publishers to the browser (.htaccess does this on the server; this is for local trials).
+if (preg_match('#^/tiles/(street|sat|terrain)/(\d+)/(\d+)/(\d+)$#', $path, $m)) {
+  [, $layer, $z, $x, $y] = $m;
+  $to = ['street' => "https://tile.openstreetmap.org/$z/$x/$y.png", 'sat' => "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$z/$y/$x",
+    'terrain' => "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/$z/$x/$y.png"][$layer];
+  header("Location: $to", true, 302); exit;
+}
+
 // A person, in a browser.
 ini_set('session.use_strict_mode', '1'); ini_set('session.gc_maxlifetime', '2592000');
 if (!is_dir("$private/sessions")) mkdir("$private/sessions", 0700, true);
 session_save_path("$private/sessions");
 session_set_cookie_params(['lifetime' => 2592000, 'path' => '/', 'secure' => $https, 'httponly' => true, 'samesite' => 'Strict']);
 session_name('mavcloud'); session_start();
-$signedIn = !empty($_SESSION['in']);
+// The password set in the browser, if it has been changed, else the one from setup. A sign-in is tied to the password it
+// was made with, so changing it signs every other browser out.
+$changed = is_file("$private/password.json") ? json_decode((string) file_get_contents("$private/password.json"), true) : null;
+$hash = is_string($changed['hash'] ?? null) ? $changed['hash'] : $config['password_hash'];
+$signedIn = hash_equals(hash('sha256', $hash), (string) ($_SESSION['in'] ?? ''));
 
 // Ten wrong passwords in fifteen minutes from one address, then wait.
 function too_many(bool $record = false): bool {
@@ -100,7 +112,7 @@ function too_many(bool $record = false): bool {
 $message = '';
 if ($path === '/login' && $_SERVER['REQUEST_METHOD'] === 'POST') {
   if (too_many()) $message = 'Too many tries. Wait fifteen minutes.';
-  elseif (password_verify((string) ($_POST['password'] ?? ''), $config['password_hash'])) { session_regenerate_id(true); $_SESSION['in'] = true; header('Location: /', true, 303); exit; }
+  elseif (password_verify((string) ($_POST['password'] ?? ''), $hash)) { session_regenerate_id(true); $_SESSION['in'] = hash('sha256', $hash); header('Location: /', true, 303); exit; }
   else { too_many(true); sleep(1); $message = 'That password is not right.'; }
 }
 if ($path === '/logout' && $_SERVER['REQUEST_METHOD'] === 'POST') { $_SESSION = []; session_destroy(); header('Location: /', true, 303); exit; }
@@ -118,6 +130,24 @@ if ($path === '/tfr') {
   send(200, $o);
 }
 
+if ($path === '/password' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+  if (!$signedIn) send(401, ['error' => 'Sign in again']);
+  if (($_SERVER['HTTP_X_HUB'] ?? '') !== '1') send(403, ['error' => 'Refused']);
+  if (too_many()) send(429, ['error' => 'Too many tries. Wait fifteen minutes.']);
+  $o = json_decode((string) file_get_contents('php://input', false, null, 0, 4096), true);
+  $current = is_string($o['current'] ?? null) ? $o['current'] : ''; $new = is_string($o['new'] ?? null) ? $o['new'] : '';
+  if (!password_verify($current, $hash)) { too_many(true); sleep(1); send(400, ['error' => 'The current password is not right']); }
+  if (strlen($new) < 10 || strlen($new) > 72 || preg_match('/[\x00-\x1f\x7f]/', $new)) send(400, ['error' => 'Use 10 to 72 characters']);
+  $next = ['hash' => password_hash($new, PASSWORD_DEFAULT), 'changed' => time()];
+  // A copy only the owner can open: locked with a public key whose other half never leaves their computer (cloud/password.sh).
+  if (is_file("$private/reveal.pub") && function_exists('openssl_public_encrypt')
+      && openssl_public_encrypt($new, $sealed, (string) file_get_contents("$private/reveal.pub"), OPENSSL_PKCS1_OAEP_PADDING)) $next['sealed'] = base64_encode($sealed);
+  $f = "$private/password.json";
+  if (file_put_contents("$f.tmp", json_encode($next), LOCK_EX) === false || !chmod("$f.tmp", 0600) || !rename("$f.tmp", $f)) send(500, ['error' => 'The new password could not be saved']);
+  $_SESSION['in'] = hash('sha256', $next['hash']);   // same session: a new id would be lost to requests already on their way
+  send(200, ['ok' => true]);
+}
+
 if ($path === '/plans' || $path === '/plans/delete') {
   if (!$signedIn) send(401, ['error' => 'Sign in again']);
   if ($_SERVER['REQUEST_METHOD'] === 'GET') {
@@ -133,14 +163,6 @@ if ($path === '/plans' || $path === '/plans/delete') {
   if (!$f) send(404, ['error' => 'No such plan']);
   if (is_file($f)) unlink($f);
   send(200, ['ok' => true]);
-}
-
-// Tiles go straight from their publishers to the browser (.htaccess does this on the server; this is for local trials).
-if (preg_match('#^/tiles/(street|sat|terrain)/(\d+)/(\d+)/(\d+)$#', $path, $m)) {
-  [, $layer, $z, $x, $y] = $m;
-  $to = ['street' => "https://tile.openstreetmap.org/$z/$x/$y.png", 'sat' => "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$z/$y/$x",
-    'terrain' => "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/$z/$x/$y.png"][$layer];
-  header("Location: $to", true, 302); exit;
 }
 
 if ($path !== '/' && $path !== '/login') { http_response_code(404); exit('Not found'); }

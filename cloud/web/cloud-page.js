@@ -26,7 +26,7 @@
 
   addEventListener('DOMContentLoaded', () => {
     const $ = (id) => document.getElementById(id), style = document.createElement('style');
-    style.textContent = '#nav,#chips,#bars,#conn,#fileWarn,#planhere,#cloudcard{display:none!important}header form{margin-left:auto}';
+    style.textContent = '#nav,#chips,#bars,#conn,#fileWarn,#planhere,#cloudcard{display:none!important}header form{margin-left:8px}#pwopen{margin-left:auto;cursor:pointer}#pwbox{border:1px solid var(--out);border-radius:12px;background:Canvas;color:CanvasText;width:min(320px,90vw)}#pwbox form{margin:0;display:grid;gap:10px}#pwbox input{display:block;width:100%;box-sizing:border-box;font:inherit;padding:8px}#pwbox p{margin:0;color:#d93025}';
     document.head.appendChild(style);
     document.title = 'Flight plans · MAVLink Hub';
     document.querySelector('h1').lastChild.textContent = 'Flight plans';
@@ -34,7 +34,27 @@
     $('plannedfor').textContent = 'Saved plans are kept in the cloud. On a hub, download them from the Plan tab, then export the mission for INAV.';
     const out = document.createElement('form');
     out.method = 'post'; out.action = '/logout'; out.innerHTML = '<button class="chip" style="cursor:pointer">Sign out</button>';
-    document.querySelector('header').appendChild(out);
+    const open = document.createElement('button'), box = document.createElement('dialog');
+    open.id = 'pwopen'; open.className = 'chip'; open.textContent = 'Change password';
+    box.id = 'pwbox';
+    box.innerHTML = '<form><h2>Change password</h2>' +
+      '<label>Current password<input type="password" name="current" autocomplete="current-password" required></label>' +
+      '<label>New password (10 or more characters)<input type="password" name="next" autocomplete="new-password" minlength="10" maxlength="72" required></label>' +
+      '<label>New password again<input type="password" name="again" autocomplete="new-password" required></label>' +
+      '<p role="alert"></p><div><button class="chip on">Save</button> <button type="button" class="chip">Cancel</button></div></form>';
+    document.querySelector('header').append(open, out);
+    document.body.appendChild(box);
+    const form = box.querySelector('form'), message = box.querySelector('p');
+    open.onclick = () => { form.reset(); message.textContent = ''; box.showModal(); };
+    box.querySelector('[type=button]').onclick = () => box.close();
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      if (form.next.value !== form.again.value) { message.textContent = 'The new passwords do not match'; return; }
+      const r = await window.fetch('/password', { method: 'POST', headers: { 'X-Hub': '1' }, body: JSON.stringify({ current: form.current.value, new: form.next.value }) })
+        .then((x) => x.json()).catch(() => ({ error: 'Could not reach the cloud' }));
+      if (r.error) { message.textContent = r.error; return; }
+      box.close(); alert('Password changed. Other browsers have been signed out.');
+    };
     document.querySelector('[data-v=plan]').click();
   });
 })();

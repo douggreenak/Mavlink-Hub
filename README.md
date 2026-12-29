@@ -489,6 +489,13 @@ A plan changed in the cloud shows as **Newer in the cloud**. One you changed on 
 The hub only reads from the cloud: nothing on it is uploaded, and no telemetry goes there. The key is kept in the hub's data
 folder and is left out of backups.
 
+### The password
+
+**Change password** at the top of the cloud page sets a new one and signs other browsers out. The hub key does not change.
+
+To see the current password, run `cloud/password.sh` on the computer that deploys the site. The server holds only a hash,
+plus a copy encrypted with a key that stays on that computer.
+
 ### Hosting your own
 
 `cloud/` holds the site: a single PHP file (8.1 or newer, no database) for any cPanel-style host.

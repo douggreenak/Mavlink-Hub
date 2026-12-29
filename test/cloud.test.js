@@ -131,6 +131,24 @@ test('the cloud site: sign in, save a plan, and a hub downloads it', { skip: !ha
   assert.deepStrictEqual(hub.view().plans, []);
   assert.strictEqual(plans.get(saved.id).status, 200, 'the hub keeps what it downloaded');
 
+  // changing the password: needs the old one, signs other browsers out, and only the owner's key can read the copy
+  const pair = require('crypto').generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+  fs.writeFileSync(path.join(priv, 'reveal.pub'), pair.publicKey);
+  const signIn = (pw) => fetch(base + '/login', { method: 'POST', body: new URLSearchParams({ password: pw }), redirect: 'manual' });
+  const other = (await signIn(password)).headers.getSetCookie().pop().split(';')[0];
+  assert.strictEqual((await post('/password', { current: 'wrong', new: 'a brand new password' })).status, 400);
+  assert.strictEqual((await post('/password', { current: password, new: 'short' })).status, 400);
+  const change = await post('/password', { current: password, new: 'a brand new password' });
+  assert.strictEqual(change.status, 200);
+  assert.strictEqual((await fetch(base + '/plans', { headers: { Cookie: other } })).status, 401);
+  assert.strictEqual((await fetch(base + '/plans', { headers: { Cookie: cookie } })).status, 200, 'this browser stays signed in');
+  assert.strictEqual((await signIn(password)).status, 200, 'the old password no longer signs in');
+  assert.strictEqual((await signIn('a brand new password')).status, 303);
+  const { sealed, hash } = JSON.parse(fs.readFileSync(path.join(priv, 'password.json'), 'utf8'));
+  assert.doesNotMatch(hash, /brand new/);
+  const crypto = require('crypto');
+  assert.strictEqual(crypto.privateDecrypt({ key: pair.privateKey, oaepHash: 'sha1' }, Buffer.from(sealed, 'base64')).toString(), 'a brand new password');
+
   for (let i = 0; i < 10; i++) await fetch(base + '/login', { method: 'POST', body: new URLSearchParams({ password: 'no' }) });
-  assert.match(await (await fetch(base + '/login', { method: 'POST', body: new URLSearchParams({ password }) })).text(), /Too many tries/);
+  assert.match(await (await signIn('a brand new password')).text(), /Too many tries/);
 });
