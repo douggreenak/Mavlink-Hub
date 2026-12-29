@@ -245,6 +245,28 @@ function flightTrack(plan, opt = {}) {
   return out;
 }
 
+// ---- How well a flight is keeping to its route ----
+// `track` is what flightTrack made. `pos` is {lat,lon,alt}; `course` (degrees, or null when not moving) and `last` (the index
+// found the time before) settle which leg is meant where the route crosses or doubles back on itself.
+// Returns {index, off (metres, + is right of the route), above (metres), item (what this leg leads to), toGo (metres to it)}.
+function follow(track, pos, course = null, last = -1) {
+  const kx = R_M * Math.cos(pos.lat * RAD), xy = (p) => [(p.lon - pos.lon) * kx, (p.lat - pos.lat) * R_M];
+  let best = null;
+  for (let i = 1; i < track.length; i++) {
+    const [ax, ay] = xy(track[i - 1]), [bx, by] = xy(track[i]), dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+    if (len2 < 1) continue;
+    const t = clampN(-(ax * dx + ay * dy) / len2, 0, 1), px = ax + dx * t, py = ay + dy * t, d = Math.hypot(px, py);
+    const against = course != null && Math.abs(wrap180(course - bearing(track[i - 1], track[i]))) > 100;
+    const score = d + (against ? 80 : 0) + (last >= 0 && (i < last - 2 || i > last + 8) ? 50 : 0);
+    if (!best || score < best.score) best = { score, i, t, d, side: dx * -ay - dy * -ax > 0 ? -1 : 1 };
+  }
+  if (!best) return null;
+  const a = track[best.i - 1], b = track[best.i];
+  let toGo = metres(pos, b), k = best.i;
+  while (k + 1 < track.length && track[k + 1].item === b.item) { toGo += metres(track[k], track[k + 1]); k++; }
+  return { index: best.i, off: best.d * best.side, above: (pos.alt || 0) - (a.alt + (b.alt - a.alt) * best.t), item: b.item, toGo };
+}
+
 // Fewer waypoints for the same shape: ordinary waypoints that are within `tolerance` metres of the line their neighbours
 // make are dropped (Ramer-Douglas-Peucker, in three dimensions). Patterns are kept. Returns the new list.
 function simplify(wps, tolerance) {
@@ -452,6 +474,6 @@ function fromMission(xml) {
   return { plan, skipped };
 }
 
-const api = { MAX_WPS, KINDS, kindOf, field, clean, lapsOf, metres, bearing, offset, turnRadius, shape, flyBy, compile, endOf, cleanEnd, windTriangle, analyse, fixHeights, reverse, crosses, flightTrack, simplify, toMission, fromMission, itemsXml };
+const api = { MAX_WPS, KINDS, kindOf, field, clean, lapsOf, metres, bearing, offset, turnRadius, shape, flyBy, compile, endOf, cleanEnd, windTriangle, analyse, fixHeights, reverse, crosses, flightTrack, follow, simplify, toMission, fromMission, itemsXml };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.PlanCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);

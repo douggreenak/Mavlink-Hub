@@ -227,7 +227,8 @@ body.planning main{max-width:none}
 .many .wpm{width:14px!important;height:14px!important;font-size:0;margin:5px}.wpm.grp{border:3px solid #ffd84a!important}.many .wpm.sel{width:24px!important;height:24px!important;font-size:12px;margin:0}
 body.simming #link,body.simming #arm,body.simming #bars{display:none}#simbar{display:none}body.simming #simbar{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;margin-top:8px}#simpos{flex:1;min-width:160px;accent-color:#1a73e8}
 .simtag{font-weight:700;font-size:12px;letter-spacing:.08em;padding:4px 10px;border-radius:8px;background:#e8a100;color:#111}
-#simov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;display:none}body.simming #simov{display:block}
+#simov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;display:none}body.simming #simov,#synth3d.following #simov{display:block}body.simming .follow,body.simming #v3dFollow{display:none!important}
+#v3dRoute{max-width:220px;cursor:pointer}#v3dFollow{font-weight:700;font-size:15px;text-align:center;background:var(--sl);border:1px solid var(--out);border-radius:10px;padding:7px 12px;margin-bottom:8px}
 body.simming #v3dWrap{height:calc(100vh - 260px)}
 .pform label.slide{grid-column:1/-1;display:grid;grid-template-columns:1fr 64px;align-items:center;gap:2px 8px}.pform label.slide .planin{width:64px;text-align:right;border-color:transparent;background:var(--sh)}.pform label.slide input[type=range]{grid-column:1/-1;width:100%;margin:0;accent-color:#1a73e8}
 #winddial{display:flex;justify-content:center;margin-top:4px}.stepper{display:flex;gap:4px}.stepper .planin{flex:1;min-width:0;text-align:center}.stepper button{flex:none;min-width:30px}
@@ -291,8 +292,11 @@ body.simming #v3dWrap{height:calc(100vh - 260px)}
   <button class="chip" id="v3dHud" style="cursor:pointer">HUD: On</button>
   <button class="chip" id="v3dScn" style="cursor:pointer" title="Buildings and trees. Turn off if the view stutters on this device.">Scenery: On</button>
   <button class="chip" id="v3dReset" style="cursor:pointer">Center view</button>
+  <select id="v3dRoute" class="plansel follow" aria-label="Flight plan to show" title="Show a saved flight plan over the view, on this device only"><option value="">Flight plan: none</option></select>
+  <button class="chip follow" id="v3dTrail" style="cursor:pointer" title="Draw the path flown, on this device only">Flown trail: Off</button>
   <span id="v3dInfo" class="mute small" style="margin-left:auto"></span>
  </div>
+ <div id="v3dFollow" style="display:none" role="status"></div>
  <div id="v3dWrap">
   <div id="v3dLoad"><div id="v3dSpin"></div><div id="v3dLoadTxt">Loading terrain…</div></div>
   <canvas id="gl3d"></canvas>
@@ -514,7 +518,7 @@ function noteCourse(f){
  CR.c=c;CR.t=now;
 }
 function onMessage(name,f){
- if(name==='GLOBAL_POSITION_INT'){const g=gpsState();if((f.lat||f.lon)&&g.state!=='nofix'&&g.state!=='none')addP(f.lat/1e7,f.lon/1e7);noteCourse(f)}
+ if(name==='GLOBAL_POSITION_INT'){const g=gpsState();if((f.lat||f.lon)&&g.state!=='nofix'&&g.state!=='none')addP(f.lat/1e7,f.lon/1e7,f.relative_alt/1000);noteCourse(f)}
  else if(name==='GPS_GLOBAL_ORIGIN'){Home=f.latitude||f.longitude?{lat:f.latitude/1e7,lon:f.longitude/1e7}:null}
  else if(name==='HEARTBEAT'){
   const armed=!!(f.base_mode&128);
@@ -1241,7 +1245,7 @@ function v3dFrame(dt){
   if(ready)eye[1]=Math.max(eye[1],v3dElev(eye[0],eye[2])+2);
  }
  const VW=M4.lookAt(new Float32Array(16),eye,ctr,up),PR=M4.persp(new Float32Array(16),v3dFov,W/H,.5,40000),VP=M4.mul(new Float32Array(16),PR,VW);
- window.v3dVP=VP; // the simulator draws the planned route over this view
+ window.v3dVP=VP; // the simulator and flight-plan following draw over this view
  // sky
  const f=[ctr[0]-eye[0],ctr[1]-eye[1],ctr[2]-eye[2]],fl=Math.hypot(...f);f.forEach((v,i)=>f[i]=v/fl);
  let r=[f[2]*up[1]-f[1]*up[2],f[0]*up[2]-f[2]*up[0],f[1]*up[0]-f[0]*up[1]];const rl=Math.hypot(...r)||1;r=r.map(v=>v/rl);
@@ -1282,6 +1286,7 @@ function v3dFrame(dt){
  }
  if(v3dCam!=='cockpit')v3dDrawAircraft(gl,A,armed,now);
  // overlay
+ window.planFollow?.draw();
  const hc=$('hud3d');
  if(v3dHudOn)drawGarminHUD(hc);else hc.getContext('2d').clearRect(0,0,hc.width,hc.height);
  // the "loading" cover: shown until the terrain is there, with a spinner while it is on its way
@@ -2015,9 +2020,9 @@ document.addEventListener('click',e=>{
 // ---- Stats, icons, battery cells, offline map download ----
 const MX={},St={odo:0,t0:null};let cells=0;
 const TRACK_MAX=6000;let trackVer=0,drawnVer=-1;
-function addP(la,lo){
+function addP(la,lo,alt){
  if(P.length){const[a,o]=P[P.length-1],d=Math.hypot((o-lo)*111320*Math.cos(la*Math.PI/180),(a-la)*111320);if(d>.5&&d<1000)St.odo+=d;if(d<=.5){if(!V.HEARTBEAT)St.t0=St.t0||Date.now();return}} // standing still adds nothing to the track
- if(!V.HEARTBEAT)St.t0=St.t0||Date.now();P.push([la,lo]);trackVer++;
+ if(!V.HEARTBEAT)St.t0=St.t0||Date.now();P.push([la,lo,alt||0]);trackVer++;
  if(P.length>TRACK_MAX){const n=TRACK_MAX/2;P.splice(0,n,...P.slice(0,n).filter((_,i)=>i%2===0))} // a long flight: thin the older half, keeping its shape
 }
 function upStats(){

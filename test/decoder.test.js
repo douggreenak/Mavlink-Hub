@@ -102,7 +102,7 @@ test('GLOBAL_POSITION_INT extends the track and the odometer; a 0,0 fix is ignor
   feed(M.frame('GLOBAL_POSITION_INT', M.globalPosition({ lat: 648378000, lon: -1477164000, relative_alt: 50000, hdg: 9000 })));
   feed(M.frame('GLOBAL_POSITION_INT', M.globalPosition({ lat: 648378000 + 900, lon: -1477164000, relative_alt: 60000, hdg: 9000 })));
   assert.equal(D.P.length, 2);
-  same(D.P[0], [64.8378, -147.7164]);
+  same(D.P[0], [64.8378, -147.7164, 50]);   // where, and how high above home
   assert.ok(Math.abs(D.St.odo - 10) < 0.5, `about 10 m north, got ${D.St.odo}`);
   assert.equal(D.V.GLOBAL_POSITION_INT.f.hdg, 9000);
   assert.equal(D.V.GLOBAL_POSITION_INT.f.relative_alt, 60000);

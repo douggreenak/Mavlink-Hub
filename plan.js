@@ -1257,7 +1257,7 @@ function simFrame(now) {
   V.GPS_RAW_INT = msg({ fix_type: 3, satellites_visible: 16, eph: 70, lat: lat * 1e7, lon: lon * 1e7 });
   St.armed = true; St.t0 = ms - sim.t * 1000; St.t1 = null;
   if (sim.jumped) { P.length = 0; trackVer++; sim.trail = -1; sim.jumped = false; }
-  if (sim.t - sim.trail > 0.6) { sim.trail = sim.t; addP(lat, lon); }
+  if (sim.t - sim.trail > 0.6) { sim.trail = sim.t; addP(lat, lon, alt); }
   const finish = C.endOf(plan), to = leg.item >= 0 ? plan.wps[leg.item] : finish || sim.home;
   $('simnext').textContent = sim.t >= sim.total ? 'Arrived' : to ? `Next: ${leg.item >= 0 ? leg.item + 1 + ' ' + (KINDS[kindOf(to)].tag || '').toLowerCase() : finish ? 'end point' : 'launch'} · ${fmtD(metres({ lat, lon }, to))}` : '';
   $('simtime').textContent = fmtT(sim.t) + ' / ' + fmtT(sim.total);
@@ -1291,6 +1291,105 @@ function drawSimRoute(lat0, lon0) {
     g.fillStyle = '#fff'; g.fillText(p === plan.end ? 'E' : i + 1, x, y + 0.5);
   });
 }
+// ---- Following a plan in flight: the chosen route and the path flown, drawn over 3D Vision ----
+// Only a picture: nothing is sent to the aircraft, and it works in any flight mode. What is shown is chosen on each device
+// for itself (kept in this browser), so two screens on one hub can show different things.
+const fly = { id: '', trail: false };
+try { const s = JSON.parse(localStorage.getItem('follow3d')); if (s) Object.assign(fly, { id: typeof s.id === 'string' ? s.id : '', trail: s.trail === true }); } catch (e) {}
+let flyRoute = null, flyLast = -1;    // {plan, track} of the chosen plan
+const keepFly = () => { try { localStorage.setItem('follow3d', JSON.stringify(fly)); } catch (e) {} };
+async function loadFollow() {
+  const pick = $('v3dRoute'), list = await hub('/plans');
+  if (!list.plans) return;           // the hub is away: keep showing what is here
+  if (fly.id && !list.plans.some((p) => p.id === fly.id)) { fly.id = ''; keepFly(); }
+  setHTML(pick, '<option value="">Flight plan: none</option>' + list.plans.map((p) => `<option value="${p.id}">Plan: ${esc(p.name)}</option>`).join(''));
+  pick.value = fly.id;
+  const r = fly.id ? await hub('/plans?id=' + fly.id) : null;
+  if (r && r.status !== 200) return;
+  const next = r && { plan: routeOf(r), track: null };
+  if (next) next.track = C.flightTrack(next.plan, sums());
+  if (JSON.stringify(next) !== JSON.stringify(flyRoute)) { flyRoute = next; flyLast = -1; }
+  followShown();
+}
+function followShown() {
+  $('v3dTrail').textContent = 'Flown trail: ' + (fly.trail ? 'On' : 'Off'); $('v3dTrail').classList.toggle('on', fly.trail);
+  $('synth3d').classList.toggle('following', !!(flyRoute || fly.trail));
+}
+function followText(f, p) {
+  const off = Math.abs(f.off), up = Math.abs(f.above), n = f.item;
+  const next = n >= 0 && n < p.wps.length ? 'waypoint ' + (n + 1) : C.endOf(p) ? 'the end point' : 'home';
+  return [off < 5 ? 'On the route' : `${fmtD(off)} ${f.off > 0 ? 'right' : 'left'} of route`, up < 5 ? 'on height' : `${fmtH(up)} ${f.above > 0 ? 'high' : 'low'}`, `${next} in ${fmtD(f.toGo)}`].join(' · ');
+}
+// Called by 3D Vision each frame, after it has drawn the world.
+function drawFollow() {
+  const note = $('v3dFollow');
+  if (sim || !(flyRoute || fly.trail)) { note.style.display = 'none'; if (!sim) clearCanvas($('simov')); return; }
+  const c = $('simov'), m = window.v3dVP, w = c.clientWidth, h = c.clientHeight, dpr = window.devicePixelRatio || 1;
+  const org = Home || (P.length ? { lat: P[0][0], lon: P[0][1] } : null);
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+  const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  const here = org && Z.lat != null ? { lat: Z.lat, lon: Z.lon, alt: Z.alt || 0 } : null;
+  let found = null;
+  if (flyRoute && here) { found = C.follow(flyRoute.track, here, Z.gs > 3 ? Z.crs ?? Z.hdg : null, flyLast); if (found) flyLast = found.index; }
+  note.style.display = flyRoute ? '' : 'none';
+  const words = !flyRoute ? '' : !flyRoute.track.length ? 'That plan has no route yet' : !found ? 'Waiting for a GPS position…' : followText(found, flyRoute.plan);
+  if (note.textContent !== words) note.textContent = words;
+  if (!m || !w || !org) return;
+  const kx = R_M * Math.cos(org.lat * RAD);
+  const clip = (lat, lon, y) => { const x = (lon - org.lon) * kx, z = (lat - org.lat) * R_M; return [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[3] * x + m[7] * y + m[11] * z + m[15]]; };
+  const scr = (q) => [(q[0] / q[2] + 1) / 2 * w, (1 - q[1] / q[2]) / 2 * h];
+  const line = (a, b) => {
+    if (a[2] < 1 && b[2] < 1) return;
+    if (a[2] < 1 || b[2] < 1) { const f = (1 - a[2]) / (b[2] - a[2]), mid = a.map((v, i) => v + (b[i] - v) * f); if (a[2] < 1) a = mid; else b = mid; }
+    g.moveTo(...scr(a)); g.lineTo(...scr(b));
+  };
+  const path = (pts, colour, width, dash) => {
+    g.beginPath(); g.setLineDash(dash || []); g.strokeStyle = colour; g.lineWidth = width;
+    for (let i = 1, a = pts.length && clip(...pts[0]); i < pts.length; i++) { const b = clip(...pts[i]); line(a, b); a = b; }
+    g.stroke(); g.setLineDash([]);
+  };
+  g.lineCap = 'round';
+  const trail = fly.trail ? P.map((p) => [p[0], p[1], p[2] || 0]) : [];
+  if (flyRoute) path(flyRoute.track.map((p) => [p.lat, p.lon, p.alt]), 'rgba(255,134,226,.92)', 3);
+  if (trail.length) { if (here) trail.push([here.lat, here.lon, here.alt]); path(trail, 'rgba(255,216,74,.95)', 2.5); }
+  if (flyRoute) {
+    const p = flyRoute.plan;
+    g.font = '600 12px system-ui,"Segoe UI",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    [...p.wps, ...(C.endOf(p) ? [p.end] : [])].forEach((q, i) => {
+      const top = clip(q.lat, q.lon, q.alt); if (top[2] < 15) return;
+      const ground = clip(q.lat, q.lon, v3dElev((q.lon - org.lon) * kx, (q.lat - org.lat) * R_M));
+      g.beginPath(); g.strokeStyle = 'rgba(255,255,255,.55)'; g.lineWidth = 1; line(top, ground); g.stroke();   // how high it stands
+      const [x, y] = scr(top);
+      g.beginPath(); g.arc(x, y, 10, 0, 7); g.fillStyle = found && found.item === i ? '#c2188f' : 'rgba(123,31,162,.9)'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.stroke();
+      g.fillStyle = '#fff'; g.fillText(q === p.end ? 'E' : i + 1, x, y + 0.5);
+    });
+  }
+  if (here) drawInset(g, w, h, here, trail);
+}
+// A small map from straight above, heading up: the clearest picture of being left or right of the line.
+function drawInset(g, w, h, here, trail) {
+  const size = Math.round(Math.max(110, Math.min(190, w * 0.22))), x = 10, y = 48, half = size / 2;   // under the flight-mode badge
+  const reach = 250 + (Z.gs || 0) * 12, k = half / reach, kx = R_M * Math.cos(here.lat * RAD), a = (Z.hdg ?? Z.crs ?? 0) * RAD;
+  const at = (lat, lon) => { const e = (lon - here.lon) * kx * k, n = (lat - here.lat) * R_M * k; return [x + half + e * Math.cos(a) - n * Math.sin(a), y + half - (e * Math.sin(a) + n * Math.cos(a))]; };
+  g.save(); g.beginPath(); g.rect(x, y, size, size); g.fillStyle = 'rgba(10,14,20,.62)'; g.fill(); g.clip();
+  const path = (pts, colour, width) => { g.beginPath(); g.strokeStyle = colour; g.lineWidth = width; pts.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](...at(p[0], p[1]))); g.stroke(); };
+  if (flyRoute) path(flyRoute.track.map((p) => [p.lat, p.lon]), '#ff86e2', 3);
+  if (trail.length) path(trail, '#ffd84a', 2);
+  g.translate(x + half, y + half); g.beginPath(); g.moveTo(0, -8); g.lineTo(6, 7); g.lineTo(0, 4); g.lineTo(-6, 7); g.closePath(); g.fillStyle = '#fff'; g.fill(); g.strokeStyle = '#10161f'; g.lineWidth = 1; g.stroke();
+  g.restore();
+  g.fillStyle = 'rgba(255,255,255,.85)'; g.font = '11px system-ui,"Segoe UI",sans-serif'; g.textAlign = 'right'; g.textBaseline = 'bottom'; g.fillText(fmtD(reach), x + size - 5, y + size - 3);
+}
+const clearCanvas = (c) => c.getContext('2d').clearRect(0, 0, c.width, c.height);
+function initFollow() {
+  window.planFollow = { draw: drawFollow };
+  if (window.CLOUD) return;
+  $('v3dRoute').onchange = () => { fly.id = $('v3dRoute').value; $('v3dRoute').blur(); keepFly(); flyRoute = null; followShown(); loadFollow(); };
+  $('v3dTrail').onclick = () => { fly.trail = !fly.trail; keepFly(); followShown(); };
+  $('nav').addEventListener('click', (e) => { if (e.target.dataset.v === 'synth3d') loadFollow(); });
+  window.addEventListener('hubplans', loadFollow);
+  followShown(); loadFollow();
+}
+
 function simKey(e, k) {
   if (/SELECT/.test(e.target.tagName) && k !== 'Escape') return;
   const play = () => $('simplay').click();
@@ -1657,5 +1756,6 @@ function frame(now) {
   const msg = failed || (g == null ? (DEM.busy ? 'Loading terrain…' : 'No terrain data here yet. The hub needs internet once, or save the area in Offline › Terrain.') : TEX.busy ? 'Loading imagery…' : '');
   if (msg !== note) { note = msg; $('plannote').textContent = msg; $('plannote').style.display = msg ? '' : 'none'; }
 }
+initFollow();
 requestAnimationFrame(frame);
 })();

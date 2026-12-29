@@ -393,6 +393,11 @@ wires and many trees are not there. The hub asks OpenStreetMap's Overpass servic
 it with the maps; the *Offline* tab's download saves it for areas up to about 150 km². Turn the chip off if the view
 stutters on a phone. `BUILDINGS_URL=off` stops the hub asking at all.
 
+**Following a flight plan.** On 3D Vision, pick a saved plan under **Flight plan** to see its route over the view as you fly,
+with a small map from above and how far you are left or right of it, high or low, and from the next waypoint. **Flown trail**
+draws where the aircraft has been since this screen was opened. Both work in any flight mode, send nothing to the aircraft,
+and are chosen on each device separately, so two screens on one hub can show different things.
+
 ## Predicted path
 
 <img src="docs/screenshots/map-path.jpg" alt="The map with the predicted path">
