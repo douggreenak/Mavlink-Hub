@@ -6,6 +6,7 @@ const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const { clean, lapsOf } = require('./plan-core.js');
 
 const MAX_PLANS = 500, MAX_WPS = 120, ID = /^[a-f0-9]{16}$/;
+const idOf = (name) => crypto.createHash('sha256').update(name.toLowerCase()).digest('hex').slice(0, 16);
 const fail = (status, error, extra) => ({ status, body: { error, ...extra } });
 const num = (v, lo, hi) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
 const point = (p) => p && num(p.lat, -85, 85) && num(p.lon, -180, 180);
@@ -13,7 +14,6 @@ const route = (home, wps) => (home === null || point(home)) && Array.isArray(wps
 
 function createPlanStore(dir) {
   const file = (id) => path.join(dir, id + '.json');
-  const idOf = (name) => crypto.createHash('sha256').update(name.toLowerCase()).digest('hex').slice(0, 16);
   // A saved plan, or null if there is none or the file is damaged.
   function read(id) {
     try { const p = JSON.parse(fs.readFileSync(file(id), 'utf8')); return typeof p.name === 'string' && num(p.updated, 0, 1e15) && route(p.home, p.wps) ? p : null; }   // files can arrive from a backup: check them as strictly as a save
@@ -22,7 +22,7 @@ function createPlanStore(dir) {
   const ids = () => { try { return fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).filter((f) => ID.test(f)); } catch (e) { return []; } };
 
   return {
-    dir,
+    dir, idOf,
     list() {
       return ids().map((id) => { const p = read(id); return p && { id, name: p.name, updated: p.updated, waypoints: p.wps.length }; })
         .filter(Boolean).sort((a, b) => b.updated - a.updated);

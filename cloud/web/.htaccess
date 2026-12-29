@@ -1,0 +1,15 @@
+Options -Indexes
+RewriteEngine On
+RewriteCond %{HTTPS} off
+RewriteCond %{REQUEST_URI} !^/\.well-known/
+RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+RewriteRule ^\.well-known/ - [L]
+# tiles go straight from their publishers to the browser
+RewriteRule ^tiles/street/(\d+)/(\d+)/(\d+)$ https://tile.openstreetmap.org/$1/$2/$3.png [R=302,L]
+RewriteRule ^tiles/sat/(\d+)/(\d+)/(\d+)$ https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$1/$3/$2 [R=302,L]
+RewriteRule ^tiles/terrain/(\d+)/(\d+)/(\d+)$ https://s3.amazonaws.com/elevation-tiles-prod/terrarium/$1/$2/$3.png [R=302,L]
+# the page itself is only given out after signing in
+RewriteRule ^app\.html$ index.php [L]
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^ index.php [L]
+DirectoryIndex index.php

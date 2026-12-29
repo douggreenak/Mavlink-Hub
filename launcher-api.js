@@ -70,9 +70,10 @@ function createLauncherApi(o) {
       telemetry: { packets: s.packets, bytes: s.bytes, pps: +rate.pps.toFixed(1), bps: Math.round(rate.bps), lastAgoMs: s.last ? t - s.last : null },
       units: i.units, viewers: i.viewers, dataDir: i.dataDir, airspaceDir: i.airspaceDir, hasLog: !!i.logFile,
       testFlight: { running: !!flight, profile: flight ? flight.profile : null }, profiles, update: updater ? updater.state() : null, firewall: { ...fwState },
-      wifi: hotspot.state(),
+      wifi: hotspot.state(), cloud: o.cloud ? cloudState() : null,
     };
   }
+  const cloudState = () => { const v = o.cloud.view(); return { enabled: v.enabled, url: v.url, connected: v.connected, count: v.plans.length, error: v.error }; };
   const json = (res, code, o2) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(o2)); };
   function readJSON(req, cb) {
     let b = ''; req.on('data', (c) => { b += c; if (b.length > 4000) req.destroy(); });
@@ -147,6 +148,9 @@ function createLauncherApi(o) {
       if (url === '/launcher/units') {
         if (!o.setUnits || !o.setUnits(body.units)) return json(res, 400, { error: 'Unknown units' });
         push(); return json(res, 200, { ok: true, units: body.units });
+      }
+      if (url === '/launcher/cloud' && o.cloud) {
+        o.cloud.connect(body.key).then((r) => { push(); json(res, r.error ? 409 : 200, r); }); return;
       }
       if (url === '/launcher/wifi') {
         if (body.action === 'settings' && hotspot.settingsUrl) { open('release', hotspot.settingsUrl); return json(res, 200, { ok: true }); }

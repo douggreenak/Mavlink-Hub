@@ -189,6 +189,7 @@ button.chip.warn{background:var(--warn);color:var(--owarn)}
 .planset{margin:0 0 10px}.planset summary{cursor:pointer;color:var(--mute);padding:4px 0}
 .planitem{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;min-height:32px}
 .planitem input{width:84px;font:inherit;padding:4px 8px;border-radius:8px;border:1px solid var(--out);background:var(--sl);color:var(--ink)}
+.cloudlist{list-style:none;margin:0;padding:0;max-height:220px;overflow:auto;font-size:13px}.cloudlist li{display:flex;gap:10px;align-items:center;padding:5px 0;border-top:1px solid var(--out)}.cloudlist b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
 .planchecks{margin:0;padding:0;list-style:none;font-size:13px}.planchecks li{padding:4px 0 4px 20px;position:relative}
 .planchecks li::before{content:'';position:absolute;left:3px;top:10px;width:9px;height:9px;border-radius:50%;background:var(--out)}
 .planchecks li.hit::before{background:#c5221f}.planchecks li.low::before{background:#e8a100}
@@ -261,6 +262,12 @@ button.chip.warn{background:var(--warn);color:var(--owarn)}
   <select id="planlist" class="planname" aria-label="Plans saved on the hub"></select>
   <button class="chip" id="planopen">Open</button><button class="chip" id="plandel">Delete</button><button class="chip" id="plannew">New</button>
  </div>
+ <div class="card" id="cloudcard" style="display:none"><h2>Cloud flight plans<span id="cloudwhen" class="mute small"></span></h2>
+  <p class="small" id="cloudmsg" style="margin:0 0 8px"></p>
+  <ul id="cloudlist" class="cloudlist"></ul>
+  <div class="mrow" id="cloudbar" style="margin:8px 0 0"><button class="chip on" id="cloudall">Download all new</button><button class="chip" id="cloudcheck">Check again</button>
+   <label class="chip"><input type="checkbox" id="cloudmaps" checked> Also save maps, terrain and airspace for each route</label></div>
+ </div>
  <div class="mrow">
   <span class="chip" id="planverdict">Add a launch point and waypoints</span><span id="plansum" class="mute small"></span>
   <span style="margin-left:auto"></span>
@@ -300,7 +307,7 @@ button.chip.warn{background:var(--warn);color:var(--owarn)}
  <div class="card"><h2>Height along the route<span class="mute small">Drag a dot up or down. Dashed line: your minimum clearance.</span></h2><canvas id="planprof"></canvas></div>
  <div class="card"><h2>Flight log<span class="mute small">Heights are above the launch point. Times are from take-off.</span></h2>
   <div class="plantable"><table><thead><tr><th>#</th><th>Item</th><th>Height (<span class="planlen"></span>)</th><th>Above ground</th><th>Distance</th><th>Course</th><th>Time</th><th>Check</th><th></th></tr></thead><tbody id="planrows"></tbody></table></div>
-  <p class="mute small" style="margin:10px 0 0">Planning only: nothing is sent to the aircraft. To fly a route, export it and load the file in INAV Configurator. <span id="plandir"></span> The terrain check does not see trees, buildings or wires.</p></div>
+  <p class="mute small" style="margin:10px 0 0">Planning only: nothing is sent to the aircraft. To fly a route, export it and load the file in INAV Configurator. <span id="plannedfor"><span id="plandir"></span></span> The terrain check does not see trees, buildings or wires.</p></div>
 </div>
 <div id="navlog"></div>
 <div id="maps" class="view">

@@ -5,6 +5,7 @@
 (function () {
 
 // The route's own sums are in plan-core.js, loaded before this.
+const WHERE = window.CLOUD ? 'to the cloud' : 'on the hub';
 const C = window.PlanCore, { MAX_WPS, KINDS, kindOf, field, metres, bearing } = C;
 const R_M = 111320, RAD = Math.PI / 180;
 
@@ -119,6 +120,7 @@ function wantImagery(now) {
     const k = TEX.layer + '/' + TEX.z + '/' + x + '/' + y, old = TEX.imgs.get(k);
     if (old && !(old.s === 'fail' && now - old.at > 30000)) continue;
     const e = { img: new Image(), s: 'load', at: 0 }; TEX.imgs.set(k, e); TEX.busy++;
+    e.img.crossOrigin = 'anonymous'; // the cloud site sends tile requests on to their publishers; the 3D view may only use them this way
     e.img.onload = () => { e.s = 'ok'; TEX.busy--; TEX.dirty = true; };
     e.img.onerror = () => { e.s = 'fail'; e.at = performance.now(); TEX.busy--; TEX.dirty = true; };
     e.img.src = '/tiles/' + k;
@@ -299,6 +301,62 @@ function frameRoute() {
   if (pm) { quiet = true; pm.fitBounds(L.latLngBounds(pts.map((p) => [p.lat, p.lon])).pad(0.3), { animate: false, maxZoom: 15 }); quiet = false; }
 }
 
+// ---- Cloud flight plans: what the cloud site holds, and copying them onto the hub to fly without internet ----
+let cloudBusy = false, cloudView = null;
+const CLOUD_TAG = { new: 'Not downloaded', saved: 'On this hub', update: 'Newer in the cloud', differs: 'This hub has its own version' };
+function drawCloud(v) {
+  cloudView = v;
+  $('cloudcard').style.display = v && v.enabled ? '' : 'none';
+  if (!v || !v.enabled) return;
+  const site = v.url.replace(/^https?:\/\//, '');
+  $('cloudmsg').textContent = !v.connected ? `Make plans anywhere at ${site} and fly them from here. To connect, open the MAVLink Hub window on the hub computer and enter your hub key.`
+    : v.error || (v.plans.length ? '' : `No plans in the cloud yet. Make one at ${site}.`);
+  $('cloudmsg').style.display = $('cloudmsg').textContent ? '' : 'none';
+  $('cloudbar').style.display = v.connected ? '' : 'none';
+  $('cloudwhen').textContent = v.connected && v.checked ? 'Checked ' + new Date(v.checked).toLocaleString() : '';
+  setHTML($('cloudlist'), v.plans.map((p) => `<li><b>${esc(p.name)}</b><span class="mute">${p.waypoints} wp · ${CLOUD_TAG[p.status]}</span>` +
+    (p.status === 'saved' ? '' : `<button class="chip" data-id="${p.id}"${cloudBusy ? ' disabled' : ''}>${p.status === 'update' ? 'Update' : p.status === 'differs' ? 'Replace' : 'Download'}</button>`) + '</li>').join(''));
+  $('cloudall').disabled = cloudBusy || !v.plans.some((p) => p.status === 'new' || p.status === 'update');
+}
+async function refreshCloud(ask) {
+  if (window.CLOUD) return;
+  const seen = await hub('/cloud'); if (seen.enabled !== undefined) drawCloud(seen);
+  if (!ask || !seen.connected) return;
+  const v = await hub('/cloud?refresh'); if (v.enabled !== undefined) drawCloud(v);
+}
+// Save the map tiles, terrain, buildings and airspace around a route, using the hub's ordinary offline download.
+async function saveMaps(p) {
+  const pts = [p.home, ...p.wps].filter(Boolean);
+  if (!pts.length) return '';
+  const lats = pts.map((q) => q.lat), lons = pts.map((q) => q.lon), pad = 0.015, wide = pad / Math.max(0.2, Math.cos(lats[0] * RAD));
+  const area = `layer=sat&w=${Math.min(...lons) - wide}&s=${Math.min(...lats) - pad}&e=${Math.max(...lons) + wide}&n=${Math.max(...lats) + pad}&z0=10&extras=terrain,airspace,buildings`;
+  let r; // less close-up detail for a route too big for one download
+  for (let z1 = 16; z1 >= 12; z1--) { r = await hub('/precache?' + area + '&z1=' + z1, {}); if (!/limit is/.test(r.error || '')) break; }
+  if (r.error) return 'Maps not saved: ' + r.error + '. Use the Offline tab for this area.';
+  for (;;) {
+    await new Promise((done) => setTimeout(done, 1500));
+    const st = await hub('/precache/status');
+    if (!st.running) return st.failed ? `${st.failed} map files could not be saved` : '';
+    $('cloudmsg').textContent = `Saving maps for “${p.name}”: ${st.done} of ${st.total}`; $('cloudmsg').style.display = '';
+  }
+}
+async function fetchCloud(ids) {
+  if (cloudBusy) return;
+  cloudBusy = true; drawCloud(cloudView);
+  let got = 0; const notes = [];
+  for (const id of ids) {
+    let r = await hub('/cloud/get', { id });
+    if (r.status === 409 && r.differs && confirm('This hub has its own version of that plan. Replace it with the one from the cloud?')) r = await hub('/cloud/get', { id, overwrite: true });
+    if (r.status !== 200) { if (!r.differs) notes.push(r.error || 'A plan could not be downloaded'); continue; }
+    got++;
+    if (doc.id === r.id && !unsaved()) { $('planlist').value = r.id; await openPlan(); } // the one on screen: show the new version
+    if ($('cloudmaps').checked) { const why = await saveMaps(r); if (why) notes.push(why); }
+  }
+  cloudBusy = false;
+  await refreshSaved(); await refreshCloud(false);
+  if (got || notes.length) say([got ? `${got} plan${got === 1 ? '' : 's'} on this hub, ready to fly offline` : '', ...new Set(notes)].filter(Boolean).map((t) => t.replace(/\.$/, '')).join('. '), 9000);
+}
+
 // ---- Saved plans, kept in files on the hub computer ----
 const unsaved = () => (plan.home || plan.wps.length ? snapshot() !== doc.snap : false);
 function drawSaved() {
@@ -310,7 +368,7 @@ function drawSaved() {
   $('planopen').disabled = $('plandel').disabled = !saved.length;
 }
 function drawState() {
-  $('planstate').textContent = unsaved() ? (doc.name ? 'Unsaved changes' : 'Not saved') : doc.snap && (plan.home || plan.wps.length) ? 'Saved on the hub' : '';
+  $('planstate').textContent = unsaved() ? (doc.name ? 'Unsaved changes' : 'Not saved') : doc.snap && (plan.home || plan.wps.length) ? 'Saved ' + WHERE : '';
 }
 async function hub(url, body) {
   try {
@@ -321,7 +379,7 @@ async function hub(url, body) {
 async function refreshSaved() {
   const r = await hub('/plans');
   if (!r.plans) return;
-  saved = r.plans; $('plandir').textContent = 'Saved plans are files on the hub computer, in ' + r.dir + '.';
+  saved = r.plans; if ($('plandir')) $('plandir').textContent = 'Saved plans are files on the hub computer, in ' + r.dir + '.';
   drawSaved();
 }
 async function savePlan() {
@@ -331,11 +389,11 @@ async function savePlan() {
   const snap = snapshot(), body = { name, ...JSON.parse(snap), base: name.toLowerCase() === doc.name.toLowerCase() ? doc.base : 0 };
   $('plansave').disabled = true;
   let r = await hub('/plans', body);
-  if (r.status === 409 && r.updated && confirm(`"${r.name}" is already saved on the hub (${new Date(r.updated).toLocaleString()}). Replace it?`)) r = await hub('/plans', { ...body, overwrite: true });
+  if (r.status === 409 && r.updated && confirm(`"${r.name}" is already saved ${WHERE} (${new Date(r.updated).toLocaleString()}). Replace it?`)) r = await hub('/plans', { ...body, overwrite: true });
   $('plansave').disabled = false;
   if (r.status !== 200) return r.status === 409 && r.updated ? undefined : say('Not saved. ' + (r.error || 'The hub did not accept it'), 8000);
   Object.assign(doc, { name: r.name, id: r.id, base: r.updated, snap });
-  $('planname').value = r.name; say('Saved "' + r.name + '" on the hub');
+  $('planname').value = r.name; say('Saved "' + r.name + '" ' + WHERE);
   changed(); await refreshSaved(); $('planlist').value = r.id;
 }
 const mayDiscard = () => !unsaved() || confirm('The route on screen has changes that are not saved. Discard them?');
@@ -351,7 +409,7 @@ async function openPlan() {
 }
 async function deletePlan() {
   const p = saved.find((x) => x.id === $('planlist').value);
-  if (!p || !confirm(`Delete "${p.name}" from the hub? Every screen loses it.`)) return;
+  if (!p || !confirm(window.CLOUD ? `Delete "${p.name}" from the cloud?` : `Delete "${p.name}" from the hub? Every screen loses it.`)) return;
   const r = await hub('/plans/delete', { id: p.id });
   if (r.status !== 200) return say(r.error || 'Could not delete it', 8000);
   if (doc.id === p.id) Object.assign(doc, { id: '', base: 0, snap: '' }); // what is on screen is no longer saved anywhere
@@ -641,8 +699,11 @@ function initControls() {
   const num = (id, f) => { $(id).onchange = () => { const v = +$(id).value; if ($(id).value !== '' && Number.isFinite(v)) f(v); $(id).blur(); changed(); }; };
   $('planname').value = doc.name;
   $('planname').addEventListener('keydown', (e) => { if (e.key === 'Enter') savePlan(); });
+  $('cloudlist').addEventListener('click', (e) => { const id = e.target.dataset.id; if (id) fetchCloud([id]); });
+  $('cloudall').onclick = () => fetchCloud((cloudView?.plans || []).filter((p) => p.status === 'new' || p.status === 'update').map((p) => p.id));
+  $('cloudcheck').onclick = () => refreshCloud(true);
   $('plansave').onclick = savePlan; $('planopen').onclick = openPlan; $('plandel').onclick = deletePlan; $('plannew').onclick = newPlan;
-  window.addEventListener('hubplans', refreshSaved);
+  window.addEventListener('hubplans', () => { refreshSaved(); refreshCloud(false); });
   num('planalt', (v) => { opt.alt = clamp(unlen(v), 5, 6000); });
   num('planmin', (v) => { opt.clear = clamp(unlen(v), 0, 1000); });
   num('planspd', (v) => { opt.speed = clamp(unspd(v), 1, 150); });
@@ -796,7 +857,7 @@ function frame(now) {
     initMap(p ? [p.lat, p.lon] : here);
     if (pm) { quiet = true; pm.invalidateSize(); quiet = false; }
     if (!org) { if (p) frameRoute(); else setOrigin(here[0], here[1]); }
-    dirtyAll = true; refreshSaved();
+    dirtyAll = true; refreshSaved(); refreshCloud(true);
   }
   const [w, h] = wsize(), dpr = window.devicePixelRatio || 1;
   const look = [cfg.units, document.documentElement.dataset.mode, w, h, !!(typeof Home !== 'undefined' && Home)].join();

@@ -1,0 +1,136 @@
+'use strict';
+// Cloud flight plans: the hub's side (cloud-sync.js), and the cloud site itself when PHP is installed.
+const test = require('node:test'), assert = require('node:assert');
+const fs = require('fs'), os = require('os'), path = require('path'), net = require('net');
+const { spawn, spawnSync, execFileSync } = require('child_process');
+const { createCloud } = require('../cloud-sync.js');
+const { createPlanStore } = require('../plan-store.js');
+
+const ROOT = path.join(__dirname, '..');
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hub-cloud-'));
+const KEY = 'k'.repeat(40);
+const route = (name, alt = 100) => ({ name, home: { lat: 64.8, lon: -147.7 }, wps: [{ lat: 64.81, lon: -147.7, alt }], rth: true });
+
+// a cloud held in memory, answering the way the site does
+function fakeCloud() {
+  const site = createPlanStore(path.join(tmp(), 'plans')), state = { down: false, asked: [] };
+  state.get = async (url, key) => {
+    state.asked.push(url);
+    if (state.down) throw new Error('getaddrinfo ENOTFOUND');
+    if (key !== KEY) throw new Error('The cloud did not accept this hub key');
+    const u = new URL(url);
+    if (u.pathname === '/hub/plans') return { plans: site.list() };
+    const r = site.get(u.searchParams.get('id')); if (r.status !== 200) throw new Error(r.body.error);
+    return r.body;
+  };
+  return { site, state };
+}
+function hubWith(cloud, dataDir = tmp()) {
+  const plans = createPlanStore(path.join(dataDir, 'plans'));
+  return { dataDir, plans, c: createCloud({ dataDir, plans, url: 'https://cloud.test/', envKey: '', get: cloud.state.get }) };
+}
+
+test('lists cloud plans and downloads them for offline use', async () => {
+  const cloud = fakeCloud(); cloud.site.save(route('Ridge'));
+  const { c, plans, dataDir } = hubWith(cloud);
+  assert.strictEqual(c.view().connected, false);
+  assert.deepStrictEqual(await c.connect(KEY), { ok: true });
+  const [p] = c.view().plans; assert.strictEqual(p.status, 'new');
+  assert.strictEqual((await c.download(p.id)).status, 200);
+  assert.strictEqual(plans.get(p.id).body.wps[0].alt, 100);
+  assert.strictEqual(c.view().plans[0].status, 'saved');
+
+  // without internet the list and the downloaded plan are still there, after a restart too
+  cloud.state.down = true;
+  const again = hubWith(cloud, dataDir).c, v = await again.refresh();
+  assert.match(v.error, /Could not check the cloud/);
+  assert.strictEqual(v.plans[0].status, 'saved');
+  assert.strictEqual((await again.download(p.id)).status, 502);
+});
+
+test('a newer cloud version updates; a change made on the hub is never lost without asking', async () => {
+  const cloud = fakeCloud(); cloud.site.save(route('Ridge'));
+  const { c, plans } = hubWith(cloud); await c.connect(KEY);
+  const id = c.view().plans[0].id; await c.download(id);
+
+  cloud.site.save({ ...route('Ridge', 150), overwrite: true }); await c.refresh();
+  assert.strictEqual(c.view().plans[0].status, 'update');
+  assert.strictEqual((await c.download(id)).status, 200);
+  assert.strictEqual(plans.get(id).body.wps[0].alt, 150);
+
+  plans.save({ ...route('ridge', 80), overwrite: true });          // edited on the hub (names match without case)
+  assert.strictEqual(c.view().plans[0].status, 'differs');
+  const r = await c.download(id);
+  assert.strictEqual(r.status, 409); assert.strictEqual(r.body.differs, true);
+  assert.strictEqual(plans.get(id).body.wps[0].alt, 80);
+  assert.strictEqual((await c.download(id, true)).status, 200);
+  assert.strictEqual(plans.get(id).body.wps[0].alt, 150);
+});
+
+test('wrong key, no key, odd answers and "off"', async () => {
+  const cloud = fakeCloud(); cloud.site.save(route('Ridge'));
+  const { c, dataDir, plans } = hubWith(cloud);
+  assert.strictEqual((await c.download('a'.repeat(16))).status, 409);
+  assert.match((await c.connect('x'.repeat(40))).error, /did not accept/);
+  assert.strictEqual(c.view().connected, false);
+  assert.match((await c.connect('short')).error, /does not look like/);
+  await c.connect(KEY);
+  assert.strictEqual((await c.download('../../etc/passwd')).status, 404);
+  await c.connect('');
+  assert.deepStrictEqual(c.view().plans, []);
+  const off = createCloud({ dataDir, plans, url: 'off', envKey: KEY, get: () => { throw new Error('asked'); } });
+  assert.strictEqual((await off.refresh()).enabled, false);
+  const junk = createCloud({ dataDir, plans, url: 'https://cloud.test', envKey: KEY, get: async (u) => (u.endsWith('/hub/plans') ? { plans: [null, { id: 'nope' }, { id: 'a'.repeat(16), name: 'X', updated: 5 }] } : { name: 'X', home: { lat: 999, lon: 0 }, wps: [] }) });
+  assert.strictEqual((await junk.refresh()).plans.length, 1);
+  assert.strictEqual((await junk.download('a'.repeat(16))).status, 400);
+});
+
+const hasPhp = spawnSync('php', ['-v']).status === 0 && spawnSync('bash', ['-c', 'true']).status === 0;
+const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
+
+test('the cloud site: sign in, save a plan, and a hub downloads it', { skip: !hasPhp && 'PHP is not installed' }, async (t) => {
+  const dir = tmp(), web = path.join(dir, 'web'), priv = path.join(dir, 'private');
+  const made = execFileSync('bash', [path.join(ROOT, 'cloud', 'setup.sh'), priv], { encoding: 'utf8' });
+  const password = /password: (\S+)/.exec(made)[1], key = /hub_key: (\S+)/.exec(made)[1];
+  fs.mkdirSync(web);
+  fs.copyFileSync(path.join(ROOT, 'cloud', 'web', 'index.php'), path.join(web, 'index.php'));
+  fs.copyFileSync(path.join(ROOT, 'index.html'), path.join(web, 'app.html'));
+  const port = await freePort(), base = `http://127.0.0.1:${port}`;
+  const php = spawn('php', ['-S', `127.0.0.1:${port}`, 'index.php'], { cwd: web, env: { ...process.env, MAVLINK_PRIVATE: priv }, stdio: 'ignore' });
+  t.after(() => php.kill());
+  for (let i = 0; i < 50; i++) { try { await fetch(base + '/'); break; } catch (e) { await new Promise((r) => setTimeout(r, 100)); } }
+
+  assert.strictEqual((await fetch(base + '/plans')).status, 401);
+  assert.strictEqual((await fetch(base + '/app.html')).status, 404);
+  assert.strictEqual((await fetch(base + '/hub/plans', { headers: { 'X-Hub-Key': password } })).status, 401);
+  assert.doesNotMatch(await (await fetch(base + '/')).text(), /cloud-page\.js/);
+
+  const login = await fetch(base + '/login', { method: 'POST', body: new URLSearchParams({ password }), redirect: 'manual' });
+  assert.strictEqual(login.status, 303);
+  const cookie = login.headers.getSetCookie().pop().split(';')[0];
+  assert.match(await (await fetch(base + '/', { headers: { Cookie: cookie } })).text(), /<head><script src="\/cloud-page\.js">/);
+
+  const post = (url, body, headers = { 'X-Hub': '1' }) => fetch(base + url, { method: 'POST', headers: { Cookie: cookie, ...headers }, body: JSON.stringify(body) });
+  assert.strictEqual((await post('/plans', route('Ridge'), {})).status, 403);
+  assert.strictEqual((await post('/plans', { ...route('Bad'), home: { lat: 999, lon: 0 } })).status, 400);
+  const full = { ...route('Ridge'), wps: [{ lat: 64.81, lon: -147.7, alt: 100, kind: 'orbit', time: 30, junk: 1 }], laps: 2, smooth: true };
+  const saved = await (await post('/plans', full)).json();
+  assert.strictEqual((await post('/plans', full)).status, 409);
+
+  const dataDir = tmp(), plans = createPlanStore(path.join(dataDir, 'plans'));
+  const hub = createCloud({ dataDir, plans, url: base, envKey: '' });
+  assert.deepStrictEqual(await hub.connect(key), { ok: true });
+  assert.strictEqual(hub.view().plans[0].status, 'new');
+  assert.strictEqual((await hub.download(saved.id)).status, 200);
+  const got = plans.get(saved.id).body;
+  assert.deepStrictEqual(got.wps, [{ lat: 64.81, lon: -147.7, alt: 100, kind: 'orbit', time: 30 }]);
+  assert.strictEqual(got.laps, 2);
+
+  assert.strictEqual((await post('/plans/delete', { id: saved.id })).status, 200);
+  await hub.refresh();
+  assert.deepStrictEqual(hub.view().plans, []);
+  assert.strictEqual(plans.get(saved.id).status, 200, 'the hub keeps what it downloaded');
+
+  for (let i = 0; i < 10; i++) await fetch(base + '/login', { method: 'POST', body: new URLSearchParams({ password: 'no' }) });
+  assert.match(await (await fetch(base + '/login', { method: 'POST', body: new URLSearchParams({ password }) })).text(), /Too many tries/);
+});

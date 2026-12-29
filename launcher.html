@@ -112,6 +112,14 @@ pre{margin:10px 0 0;max-height:190px;overflow:auto;background:var(--sh);border-r
   <div class="meta" id="fwok" style="display:none;margin-top:10px">Allowed through Windows Firewall.</div>
  </section>
 
+ <section class="card" id="cloudcard" style="display:none">
+  <h2>Cloud flight plans</h2>
+  <div class="meta" id="cloudtxt" style="margin:0 0 8px"></div>
+  <label class="field" id="cloudkeybox">Hub key <input type="password" id="cloudkey" maxlength="128" autocomplete="off" spellcheck="false"></label>
+  <div class="meta bad" id="clouderr" style="display:none"></div>
+  <div class="row" style="margin-top:8px"><button class="primary" id="cloudgo">Connect</button><button id="cloudoff">Disconnect</button></div>
+ </section>
+
  <section class="card">
   <h2>Tools</h2>
   <div class="row" style="margin-bottom:10px">
@@ -197,6 +205,15 @@ $('wifigo').onclick=()=>{
  else api('/launcher/wifi',{action:'start',ssid:$('wifiname').value,password:$('wifipass').value}).then(r=>{if(r.ok)wifiEdited=false;else{$('wifierr').style.display='';$('wifierr').textContent=r.error}});
 };
 $('wifiset').onclick=$('wifiset2').onclick=()=>api('/launcher/wifi',{action:'settings'});
+// ---- Cloud flight plans ----
+function renderCloud(s){
+ const c=s.cloud,show=!!c&&c.enabled;$('cloudcard').style.display=show?'':'none';if(!show)return;
+ $('cloudtxt').textContent=c.connected?`Connected to ${c.url.replace(/^https?:\/\//,'')} · ${c.count} plan${c.count===1?'':'s'} there. Download them on the dashboard's Plan tab.`:`Make plans at ${c.url.replace(/^https?:\/\//,'')} and download them here. Paste your hub key to connect.`;
+ $('cloudkeybox').style.display=$('cloudgo').style.display=c.connected?'none':'';$('cloudoff').style.display=c.connected?'':'none';
+}
+const cloudConnect=key=>{$('cloudgo').disabled=true;api('/launcher/cloud',{key}).then(r=>{$('cloudgo').disabled=false;$('clouderr').style.display=r.error?'':'none';$('clouderr').textContent=r.error||'';if(!r.error)$('cloudkey').value=''})};
+$('cloudgo').onclick=()=>cloudConnect($('cloudkey').value);
+$('cloudoff').onclick=()=>{if(confirm('Disconnect this hub from the cloud? Plans already downloaded stay.'))cloudConnect('')};
 async function copy(text,btn){
  try{await navigator.clipboard.writeText(text)}catch(e){const t=document.createElement('textarea');t.value=text;document.body.appendChild(t);t.select();try{document.execCommand('copy')}catch(x){}t.remove()}
  const o=btn.textContent;btn.textContent='Copied';setTimeout(()=>btn.textContent=o,1200);
@@ -232,6 +249,7 @@ function render(s){
  $('showlog').style.display=s.hasLog?'':'none';
  $('dir').textContent='Saved maps and settings: '+s.dataDir;
  renderWifi(s);
+ renderCloud(s);
  renderUpdate(s);
  renderFw(s);
 }

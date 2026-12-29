@@ -43,7 +43,9 @@ const CACHE = path.join(DATA_DIR, 'cache');
 const { createPlanStore } = require('./plan-store.js');
 const { createBackup } = require('./backup.js');
 const B = require('./buildings.js');
+const { createCloud } = require('./cloud-sync.js');
 const plans = createPlanStore(path.join(DATA_DIR, 'plans'));
+const cloud = createCloud({ dataDir: DATA_DIR, plans });
 
 // Earlier versions kept cache/ and settings.json next to server.js. Move them once, so nothing is lost.
 function migrateOldData(from = __dirname, to = DATA_DIR, log = console.log) {
@@ -511,6 +513,20 @@ function route(req, res) {
         json(res, settings);
       } catch (e) { res.writeHead(400).end('Bad JSON'); }
     });
+  } else if (url === '/cloud' && req.method === 'GET') {
+    // ?refresh asks the cloud again; without it this answers at once from what was last seen
+    if (new URLSearchParams(qs).has('refresh')) cloud.refresh().then((v) => json(res, v)); else json(res, cloud.view());
+  } else if (url === '/cloud/get' && req.method === 'POST') {
+    if (req.headers['x-hub'] !== '1') return res.writeHead(403).end('Refused');
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > 1000) req.destroy(); });
+    req.on('end', () => {
+      let o; try { o = JSON.parse(body); } catch (e) { return res.writeHead(400).end('Bad request'); }
+      cloud.download(String(o?.id), o?.overwrite === true).then((r) => {
+        if (r.status === 200) broadcast('event: plans\ndata: {}\n\n');
+        res.writeHead(r.status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(r.body));
+      }).catch((e) => { res.writeHead(500).end(e.message); });
+    });
   } else if (url === '/plans' && req.method === 'GET') {
     const id = new URLSearchParams(qs).get('id');
     if (id === null) return json(res, { dir: plans.dir, plans: plans.list() });
@@ -582,7 +598,7 @@ function start({ udpPort = UDP_PORT, webPort = WEB_PORT, host = '0.0.0.0', migra
         updater: (h) => createUpdater({ ...h, version: VERSION, dataDir: DATA_DIR, serverDir: __dirname, ...(process.env.UPDATE_API ? { apiUrl: process.env.UPDATE_API, allowHttp: true } : {}), ...(launcherDeps.updater || {}) }),
         info: (port) => ({ version: VERSION, startedAt, webPort: port, udpPort: udp.address().port, urls: addresses(port), viewers: viewers.size, stats,
           dataDir: DATA_DIR, airspaceDir: AIRSPACE_DIR, logFile: process.env.HUB_LOG || null, units: settings.units }),
-        setUnits,
+        setUnits, cloud,
         ...(launcherDeps.hotspot ? { hotspot: launcherDeps.hotspot } : {}),
         ...(launcherDeps.firewall !== undefined ? { firewall: launcherDeps.firewall } : {}),
         quit: () => { if (launcherDeps.onQuit) launcherDeps.onQuit(); else { launcher.shutdown(); process.exit(0); } },

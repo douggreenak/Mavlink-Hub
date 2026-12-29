@@ -473,6 +473,32 @@ Heights are above the launch point. The terrain check does not see trees, buildi
 is advisory. Legs are drawn as straight lines; wind, turning circles and return-to-home settings change what the
 aircraft really does.
 
+## Making plans in the cloud
+
+Plans can be made away from the hub at **https://mavlink.webservices.apexengineeringak.com**: the same Plan tab (3D view,
+patterns, flight check, INAV export) in any browser, behind a password. The hub then downloads them, so they are there with
+no internet in the field.
+
+1. **Connect the hub once.** In the MAVLink Hub window on the hub computer, under **Cloud flight plans**, paste the hub key
+   and press **Connect**.
+2. **Download before you leave.** The dashboard's Plan tab lists what is in the cloud. Press **Download** or **Download all
+   new**. With the box ticked it also saves the maps, terrain, buildings and airspace around each route.
+3. **Fly offline.** Downloaded plans are ordinary saved plans on the hub.
+
+A plan changed in the cloud shows as **Newer in the cloud**. One you changed on the hub is only replaced after you agree.
+The hub only reads from the cloud: nothing on it is uploaded, and no telemetry goes there. The key is kept in the hub's data
+folder and is left out of backups.
+
+### Hosting your own
+
+`cloud/` holds the site: a single PHP file (8.1 or newer, no database) for any cPanel-style host.
+
+1. Point a subdomain at its own folder (for example `mavlink-app`) with a certificate.
+2. Run `cloud/setup.sh some-folder`. It prints a new password and hub key and writes `config.php` with only their hashes.
+3. Put `DEPLOY_TARGET`, `DEPLOY_KEY`, `WEB_DIR`, `APP_DIR=mavlink-private` (beside the web folder) and, the first time,
+   `CONFIG=some-folder/config.php` in `cloud/.deploy.env`, then run `cloud/deploy.sh`.
+4. On the hub, set `CLOUD_URL` in `hub.env` to your address.
+
 ## Airspace
 
 <img src="docs/screenshots/map-airspace-panel.jpg" alt="The Airspace panel with layer checkboxes, a legend, and the data status, above the map">

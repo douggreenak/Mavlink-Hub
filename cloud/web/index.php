@@ -1,0 +1,157 @@
+<?php
+// MAVLink Hub cloud: flight plans made in a browser anywhere, for hubs to download. One owner, one password.
+// Every request that is not a plain file comes here (.htaccess, or `php -S host:port index.php` when trying it locally).
+declare(strict_types=1);
+$private = getenv('MAVLINK_PRIVATE') ?: __DIR__ . '/../mavlink-private';
+$config = require $private . '/config.php';           // ['password_hash' => ..., 'hub_key_hash' => ...]
+$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/';
+if (PHP_SAPI === 'cli-server' && $path !== '/' && is_file(__DIR__ . $path) && !preg_match('/\.(php|html)$|\/\./', $path)) return false;
+
+const KINDS = ['wp' => [], 'over' => [], 'orbit' => ['time'], 'race' => ['course', 'leg', 'width', 'side', 'laps'],
+  'survey' => ['course', 'len', 'across', 'spacing'], 'square' => ['course', 'spacing', 'legs', 'side'],
+  'sector' => ['course', 'radius', 'side'], 'approach' => ['course', 'final', 'width', 'side']];
+const MAX_PLANS = 500, MAX_WPS = 120;
+
+function send(int $status, array $body): never {
+  http_response_code($status);
+  header('Content-Type: application/json'); header('Cache-Control: no-store');
+  echo json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+  exit;
+}
+function number($v, float $lo, float $hi): bool { return (is_int($v) || is_float($v)) && is_finite((float) $v) && $v >= $lo && $v <= $hi; }
+function point($p): bool { return is_array($p) && number($p['lat'] ?? null, -85, 85) && number($p['lon'] ?? null, -180, 180); }
+
+// ---- the plans: one file each, the same shape the hub keeps ----
+function plan_dir(): string { global $private; $d = $private . '/plans'; if (!is_dir($d)) mkdir($d, 0700, true); return $d; }
+function plan_file(string $id): ?string { return preg_match('/^[a-f0-9]{16}$/', $id) ? plan_dir() . "/$id.json" : null; }
+function read_plan(string $id): ?array {
+  $f = plan_file($id);
+  $p = $f && is_file($f) ? json_decode((string) file_get_contents($f), true) : null;
+  return is_array($p) && isset($p['name'], $p['updated'], $p['wps']) ? $p : null;
+}
+function list_plans(): array {
+  $out = [];
+  foreach (glob(plan_dir() . '/*.json') as $f) {
+    $id = basename($f, '.json');
+    if ($p = read_plan($id)) $out[] = ['id' => $id, 'name' => $p['name'], 'updated' => $p['updated'], 'waypoints' => count($p['wps'])];
+  }
+  usort($out, fn($a, $b) => $b['updated'] <=> $a['updated']);
+  return $out;
+}
+function save_plan(array $o): never {
+  $name = is_string($o['name'] ?? null) ? trim(preg_replace('/[\x00-\x1f\x7f]/', ' ', $o['name'])) : '';
+  if ($name === '' || preg_match_all('/./su', $name) > 60) send(400, ['error' => 'Give the plan a name of up to 60 characters']);
+  $home = $o['home'] ?? null; $wps = $o['wps'] ?? null;
+  $bad = ['error' => 'That plan has a point that cannot be saved'];
+  if (($home !== null && !point($home)) || !is_array($wps) || count($wps) > MAX_WPS) send(400, $bad);
+  $clean = [];
+  foreach ($wps as $w) {
+    if (!point($w) || !number($w['alt'] ?? null, -500, 10000)) send(400, $bad);
+    $kind = is_string($w['kind'] ?? null) && isset(KINDS[$w['kind']]) ? $w['kind'] : 'wp';
+    $item = ['lat' => $w['lat'], 'lon' => $w['lon'], 'alt' => $w['alt']] + ($kind === 'wp' ? [] : ['kind' => $kind]);
+    foreach (KINDS[$kind] as $field) if (number($w[$field] ?? null, -1e6, 1e6)) $item[$field] = $w[$field];
+    $clean[] = $item;
+  }
+  if ($home === null && !$clean) send(400, ['error' => 'There is nothing to save yet']);
+  $id = substr(hash('sha256', function_exists('mb_strtolower') ? mb_strtolower($name) : strtolower($name)), 0, 16);
+  $old = read_plan($id);
+  if ($old && ($o['overwrite'] ?? false) !== true && ($o['base'] ?? null) !== $old['updated']) send(409, ['error' => 'A plan with that name is already saved', 'updated' => $old['updated'], 'name' => $old['name']]);
+  if (!$old && count(glob(plan_dir() . '/*.json')) >= MAX_PLANS) send(409, ['error' => 'The cloud already holds ' . MAX_PLANS . ' plans. Delete some first.']);
+  $laps = $o['laps'] ?? 1;
+  $plan = ['name' => $name, 'updated' => max((int) (microtime(true) * 1000), ($old['updated'] ?? 0) + 1),
+    'rth' => !empty($o['rth']), 'land' => !empty($o['land']), 'laps' => number($laps, 0, 100) ? (int) $laps : 1, 'smooth' => !empty($o['smooth']),
+    'home' => $home === null ? null : ['lat' => $home['lat'], 'lon' => $home['lon']], 'wps' => $clean];
+  $f = plan_file($id);
+  if (file_put_contents("$f.tmp", json_encode($plan), LOCK_EX) === false || !rename("$f.tmp", $f)) send(500, ['error' => 'The cloud could not write the plan']);
+  send(200, ['id' => $id] + $plan);
+}
+
+// ---- who is asking ----
+$https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
+header('X-Content-Type-Options: nosniff'); header('X-Frame-Options: DENY'); header('Referrer-Policy: strict-origin-when-cross-origin');
+
+// A hub: it may only read, and shows its key in a header of its own.
+if (str_starts_with($path, '/hub/')) {
+  if (!password_verify((string) ($_SERVER['HTTP_X_HUB_KEY'] ?? ''), $config['hub_key_hash'])) send(401, ['error' => 'The cloud did not accept this hub key']);
+  if ($path === '/hub/plans') send(200, ['plans' => list_plans()]);
+  if ($path === '/hub/plan') { $id = (string) ($_GET['id'] ?? ''); $p = read_plan($id); $p ? send(200, ['id' => $id] + $p) : send(404, ['error' => 'That plan is no longer in the cloud']); }
+  send(404, ['error' => 'No such page']);
+}
+
+// A person, in a browser.
+ini_set('session.use_strict_mode', '1'); ini_set('session.gc_maxlifetime', '2592000');
+if (!is_dir("$private/sessions")) mkdir("$private/sessions", 0700, true);
+session_save_path("$private/sessions");
+session_set_cookie_params(['lifetime' => 2592000, 'path' => '/', 'secure' => $https, 'httponly' => true, 'samesite' => 'Strict']);
+session_name('mavcloud'); session_start();
+$signedIn = !empty($_SESSION['in']);
+
+// Ten wrong passwords in fifteen minutes from one address, then wait.
+function too_many(bool $record = false): bool {
+  global $private;
+  $f = "$private/tries.json"; $now = time();
+  $all = is_file($f) ? (json_decode((string) file_get_contents($f), true) ?: []) : [];
+  foreach ($all as $k => $times) { $all[$k] = array_values(array_filter($times, fn($t) => $t > $now - 900)); if (!$all[$k]) unset($all[$k]); }
+  $who = hash('sha256', (string) ($_SERVER['REMOTE_ADDR'] ?? ''));
+  if ($record) { $all[$who][] = $now; file_put_contents($f, json_encode($all), LOCK_EX); }
+  return count($all[$who] ?? []) >= 10;
+}
+
+$message = '';
+if ($path === '/login' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+  if (too_many()) $message = 'Too many tries. Wait fifteen minutes.';
+  elseif (password_verify((string) ($_POST['password'] ?? ''), $config['password_hash'])) { session_regenerate_id(true); $_SESSION['in'] = true; header('Location: /', true, 303); exit; }
+  else { too_many(true); sleep(1); $message = 'That password is not right.'; }
+}
+if ($path === '/logout' && $_SERVER['REQUEST_METHOD'] === 'POST') { $_SESSION = []; session_destroy(); header('Location: /', true, 303); exit; }
+
+// The FAA's flight-restriction service does not let other sites' pages read it, so it is passed through here.
+if ($path === '/tfr') {
+  if (!$signedIn) send(401, ['error' => 'Sign in again']);
+  session_write_close();
+  $box = explode(',', (string) ($_GET['bbox'] ?? ''));
+  if (count($box) !== 5 || array_filter(array_slice($box, 0, 4), fn($v) => !is_numeric($v) || abs((float) $v) > 180)) send(400, ['error' => 'Bad area']);
+  $url = 'https://tfr.faa.gov/geoserver/TFR/ows?service=WFS&version=1.1.0&request=GetFeature&typeName=TFR:V_TFR_LOC&outputFormat=application/json&bbox=' . implode(',', array_map('floatval', array_slice($box, 0, 4))) . ',EPSG:4326';
+  $body = @file_get_contents($url, false, stream_context_create(['http' => ['timeout' => 15, 'user_agent' => 'MAVLinkHub/1.0']]));
+  $o = $body === false ? null : json_decode($body, true);
+  if (!is_array($o)) send(502, ['error' => 'The FAA could not be reached']);
+  send(200, $o);
+}
+
+if ($path === '/plans' || $path === '/plans/delete') {
+  if (!$signedIn) send(401, ['error' => 'Sign in again']);
+  if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+    if (!isset($_GET['id'])) send(200, ['dir' => 'the cloud', 'plans' => list_plans()]);
+    $p = read_plan((string) $_GET['id']); $p ? send(200, ['id' => $_GET['id']] + $p) : send(404, ['error' => 'That plan is no longer saved']);
+  }
+  if (($_SERVER['HTTP_X_HUB'] ?? '') !== '1') send(403, ['error' => 'Refused']);   // another site cannot add this header
+  $raw = (string) file_get_contents('php://input', false, null, 0, 65537);
+  $o = strlen($raw) <= 65536 ? json_decode($raw, true) : null;
+  if (!is_array($o)) send(400, ['error' => 'That plan could not be read']);
+  if ($path === '/plans') save_plan($o);
+  $f = plan_file((string) ($o['id'] ?? ''));
+  if (!$f) send(404, ['error' => 'No such plan']);
+  if (is_file($f)) unlink($f);
+  send(200, ['ok' => true]);
+}
+
+// Tiles go straight from their publishers to the browser (.htaccess does this on the server; this is for local trials).
+if (preg_match('#^/tiles/(street|sat|terrain)/(\d+)/(\d+)/(\d+)$#', $path, $m)) {
+  [, $layer, $z, $x, $y] = $m;
+  $to = ['street' => "https://tile.openstreetmap.org/$z/$x/$y.png", 'sat' => "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$z/$y/$x",
+    'terrain' => "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/$z/$x/$y.png"][$layer];
+  header("Location: $to", true, 302); exit;
+}
+
+if ($path !== '/' && $path !== '/login') { http_response_code(404); exit('Not found'); }
+header('Cache-Control: no-store');
+if ($signedIn) {   // the hub's own dashboard, showing only the planner
+  echo str_replace('<head>', '<head><script src="/cloud-page.js"></script>', (string) file_get_contents(__DIR__ . '/app.html'));
+  exit;
+}
+?><!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MAVLink Hub cloud</title><link rel="icon" href="/assets/icon.png">
+<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0;padding:16px}form{width:100%;max-width:320px;display:grid;gap:10px;text-align:center}
+img{width:64px;margin:auto;border-radius:14px}input,button{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid #8886}button{background:#1a73e8;color:#fff;border:0;cursor:pointer}p{color:#d93025;margin:0}</style></head>
+<body><form method="post" action="/login"><img src="/assets/icon.png" alt=""><h1>Flight plans</h1>
+<input type="password" name="password" placeholder="Password" autocomplete="current-password" required autofocus><button>Sign in</button><p><?= htmlspecialchars($message) ?></p></form></body></html>
