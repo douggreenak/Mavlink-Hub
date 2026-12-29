@@ -11,12 +11,13 @@ const fail = (status, error, extra) => ({ status, body: { error, ...extra } });
 const num = (v, lo, hi) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
 const point = (p) => p && num(p.lat, -85, 85) && num(p.lon, -180, 180);
 const route = (home, wps) => (home === null || point(home)) && Array.isArray(wps) && wps.length <= MAX_WPS && wps.every((w) => point(w) && num(w.alt, -500, 10000));
+const finish = (e) => e == null || (point(e) && num(e.alt, -500, 10000));
 
 function createPlanStore(dir) {
   const file = (id) => path.join(dir, id + '.json');
   // A saved plan, or null if there is none or the file is damaged.
   function read(id) {
-    try { const p = JSON.parse(fs.readFileSync(file(id), 'utf8')); return typeof p.name === 'string' && num(p.updated, 0, 1e15) && route(p.home, p.wps) ? p : null; }   // files can arrive from a backup: check them as strictly as a save
+    try { const p = JSON.parse(fs.readFileSync(file(id), 'utf8')); return typeof p.name === 'string' && num(p.updated, 0, 1e15) && route(p.home, p.wps) && finish(p.end) ? p : null; }   // files can arrive from a backup: check them as strictly as a save
     catch (e) { return null; }
   }
   const ids = () => { try { return fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).filter((f) => ID.test(f)); } catch (e) { return []; } };
@@ -33,13 +34,13 @@ function createPlanStore(dir) {
     save(o) {
       const name = typeof o?.name === 'string' ? o.name.replace(/[\u0000-\u001f\u007f]/g, ' ').trim() : '';
       if (!name || name.length > 60) return fail(400, 'Give the plan a name of up to 60 characters');
-      const { home, wps, rth } = o;
-      if (!route(home, wps)) return fail(400, 'That plan has a point that cannot be saved');
+      const { home, wps, rth, end } = o;
+      if (!route(home, wps) || !finish(end)) return fail(400, 'That plan has a point that cannot be saved');
       if (!home && !wps.length) return fail(400, 'There is nothing to save yet');
       const id = idOf(name), old = read(id);
       if (old && o.overwrite !== true && o.base !== old.updated) return fail(409, 'A plan with that name is already saved', { updated: old.updated, name: old.name });
       if (!old && ids().length >= MAX_PLANS) return fail(409, 'The hub already holds ' + MAX_PLANS + ' plans. Delete some first.');
-      const plan = { name, updated: Math.max(Date.now(), (old?.updated || 0) + 1), rth: !!rth,
+      const plan = { name, updated: Math.max(Date.now(), (old?.updated || 0) + 1), rth: !!rth && !end, end: end ? { lat: end.lat, lon: end.lon, alt: end.alt } : null,
         land: !!o.land, laps: o.laps === 0 ? 0 : lapsOf(o), smooth: !!o.smooth,
         home: home && { lat: home.lat, lon: home.lon }, wps: wps.map(clean) };   // only the settings each kind of item really has
       try { // written beside, then renamed, so a power cut cannot leave half a plan where a good one was

@@ -199,7 +199,7 @@ body.planning main{max-width:none}
 .pill{padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600}
 .pill.ok,.chip.ok{background:var(--tc);color:var(--otc)}.pill.low,.chip.low{background:var(--warn);color:var(--owarn)}.pill.hit,.chip.hit{background:#c5221f;color:#fff}.pill.unknown,.chip.unknown{background:var(--sh);color:var(--mute)}
 .wpm{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:#1a73e8;color:#fff;font:700 12px Roboto,"Segoe UI",system-ui,sans-serif;border:1.5px solid #10161f}
-.wpm.home{background:#1e8e3e}.wpm.over{background:#00838f}.wpm.pat{background:#7b1fa2;border-radius:7px}
+.wpm.home{background:#1e8e3e}.wpm.end{background:#c2410c}.wpm.over{background:#00838f}.wpm.pat{background:#7b1fa2;border-radius:7px}
 .plansel{font:inherit;font-size:13px;padding:5px 8px;border-radius:8px;border:1px solid var(--out);background:var(--sl);color:var(--ink);max-width:100%}
 .planset summary{cursor:pointer;font-weight:500}.planset[open] summary{margin-bottom:10px}
 .planitem{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--out)}
@@ -337,7 +337,7 @@ body.simming #v3dWrap{height:calc(100vh - 260px)}
    <div class="card small"><h2>Route</h2>
     <div class="pform">
      <label>Click adds<select id="planadd" class="plansel"></select></label>
-     <label>At the end<select id="planend" class="plansel"><option value="home">Return to launch</option><option value="land">Return and land</option><option value="circle">Circle the last point</option></select></label>
+     <label>At the end<select id="planend" class="plansel"><option value="home">Return to launch</option><option value="land">Return and land</option><option value="point">Go to end point</option><option value="pointland">Land at end point</option><option value="circle">Circle last point</option></select></label>
      <label title="How many times to fly the route. Empty: until you take over">Laps<input type="number" class="planin" id="planlaps" min="0" max="100" placeholder="∞"></label>
      <label>Tools<select id="plantool" class="plansel"><option value="">Choose…</option><option value="raise">Raise to clear terrain</option><option value="follow">Follow the terrain</option><option value="level">Set every height the same</option><option value="reverse">Reverse the route</option><option value="simplify">Remove unneeded waypoints</option><option value="print">Print flight log</option></select></label>
     </div>

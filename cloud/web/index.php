@@ -53,6 +53,8 @@ function save_plan(array $o): never {
     foreach (KINDS[$kind] as $field) if (number($w[$field] ?? null, -1e6, 1e6)) $item[$field] = $w[$field];
     $clean[] = $item;
   }
+  $end = $o['end'] ?? null;
+  if ($end !== null && (!point($end) || !number($end['alt'] ?? null, -500, 10000))) send(400, $bad);
   if ($home === null && !$clean) send(400, ['error' => 'There is nothing to save yet']);
   $id = substr(hash('sha256', function_exists('mb_strtolower') ? mb_strtolower($name) : strtolower($name)), 0, 16);
   $old = read_plan($id);
@@ -60,7 +62,7 @@ function save_plan(array $o): never {
   if (!$old && count(glob(plan_dir() . '/*.json')) >= MAX_PLANS) send(409, ['error' => 'The cloud already holds ' . MAX_PLANS . ' plans. Delete some first.']);
   $laps = $o['laps'] ?? 1;
   $plan = ['name' => $name, 'updated' => max((int) (microtime(true) * 1000), ($old['updated'] ?? 0) + 1),
-    'rth' => !empty($o['rth']), 'land' => !empty($o['land']), 'laps' => number($laps, 0, 100) ? (int) $laps : 1, 'smooth' => !empty($o['smooth']),
+    'rth' => !empty($o['rth']) && $end === null, 'end' => $end === null ? null : ['lat' => $end['lat'], 'lon' => $end['lon'], 'alt' => $end['alt']], 'land' => !empty($o['land']), 'laps' => number($laps, 0, 100) ? (int) $laps : 1, 'smooth' => !empty($o['smooth']),
     'home' => $home === null ? null : ['lat' => $home['lat'], 'lon' => $home['lon']], 'wps' => $clean];
   $f = plan_file($id);
   if (file_put_contents("$f.tmp", json_encode($plan), LOCK_EX) === false || !rename("$f.tmp", $f)) send(500, ['error' => 'The cloud could not write the plan']);

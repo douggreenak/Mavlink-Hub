@@ -64,7 +64,7 @@ function createCloud({ dataDir, plans, url = process.env.CLOUD_URL || DEFAULT_UR
     if (typeof p.name !== 'string') return { status: 502, body: { error: 'Could not download it: the cloud sent something unexpected' } };
     const status = statusOf(p);
     if (status === 'differs' && overwrite !== true) return { status: 409, body: { error: 'This hub has its own version of that plan', differs: true } };
-    const r = plans.save({ name: p.name, home: p.home, wps: p.wps, rth: p.rth, land: p.land, laps: p.laps, smooth: p.smooth, overwrite: true }); // checked as strictly as any save
+    const r = plans.save({ name: p.name, home: p.home, wps: p.wps, end: p.end, rth: p.rth, land: p.land, laps: p.laps, smooth: p.smooth, overwrite: true }); // checked as strictly as any save
     if (r.status === 200) { state.got[r.body.id] = { cloud: p.updated, local: r.body.updated }; keep(); }
     return r;
   }

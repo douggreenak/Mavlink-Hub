@@ -432,6 +432,8 @@ On a wide screen the map, 3D view, height profile and route controls fit on one 
   Heights, distances and courses are set with sliders and compass dials.
 - **Simulate:** plays the route in 3D Vision with the flight display. It stops by itself if the aircraft sends telemetry.
 - **Keys:** press **?** for the list (undo and redo, save, delete, nudge, raise, views, simulate).
+- **Finish:** return to launch (or land there), circle the last waypoint, or pick **Go to end point** or **Land at end point** and click
+  where the flight should end. The end point is marked **E**.
 - **Add:** click either view. The first click sets the launch point (H); each one after that adds a waypoint.
 - **Move:** drag a waypoint or pattern in either view. For height, drag its dot in the side view, type it, or
   Shift-drag it in 3D (on a touch screen, switch *Drag moves* to *Height*).

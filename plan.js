@@ -10,22 +10,24 @@ const C = window.PlanCore, { MAX_WPS, KINDS, kindOf, field, metres, bearing } = 
 const R_M = 111320, RAD = Math.PI / 180;
 
 // ---- State ----
-const plan = { home: null, wps: [], rth: true, land: false, laps: 1, smooth: true };
+const plan = { home: null, wps: [], end: null, rth: true, land: false, laps: 1, smooth: true };
 const opt = { alt: 100, clear: 30, speed: 18, bank: 35, loiter: 75, climb: 20, windFrom: 0, wind: 0, endure: 0, img: 'sat', drag: 'move', show: 'both' };
 // What the sums need from those settings.
 const sums = () => ({ speed: opt.speed, bank: opt.bank, loiter: opt.loiter, climb: opt.climb, wind: { from: opt.windFrom, speed: opt.wind } });
 let adding = 'wp';          // what the next click places
+let placingEnd = false;     // the next click says where the flight finishes
 // Which saved plan on the hub this route came from: its name, version stamp, and the route as it was saved.
 const doc = { name: '', id: '', base: 0, snap: '' };
 try { const s = JSON.parse(localStorage.getItem('plan') || '{}'); if (s.plan) Object.assign(plan, s.plan); if (s.opt) Object.assign(opt, s.opt); if (s.doc) Object.assign(doc, s.doc); } catch (e) {}
 // a damaged saved route must not take the whole tab down with it
 if (!Array.isArray(plan.wps) || !plan.wps.every((w) => w && Number.isFinite(w.lat) && Number.isFinite(w.lon) && Number.isFinite(w.alt))) plan.wps = [];
 if (plan.home && !(Number.isFinite(plan.home.lat) && Number.isFinite(plan.home.lon))) plan.home = null;
+plan.end = C.cleanEnd(plan.end);
 const undo = [], redo = [];
 let redoFor = '';           // the route that the redo steps follow on from
 const picked = new Set();   // waypoints selected together (the objects themselves, so they stay selected when reordered)
 let saved = [];             // the hub's list of saved plans
-let sel = -1;               // selected waypoint, -2 = the launch point
+let sel = -1;               // selected waypoint, -2 = the launch point, -3 = the end point
 let res = C.analyse(plan, () => null);
 let dirty3d = true, dirtyAll = true;
 
@@ -107,6 +109,7 @@ function wantDem() {
   }
   // the route itself is checked against the finest tiles, whatever the view is zoomed to
   if (plan.home) add(12, plan.home.lat, plan.home.lon);
+  if (plan.end) add(12, plan.end.lat, plan.end.lon);
   for (const leg of res.legs) if (res.length < 200000) for (let k = 0; k < leg.samples.length; k += 10) add(12, leg.samples[k].lat, leg.samples[k].lon);
   for (const w of plan.wps) add(12, w.lat, w.lon);
   for (const [zz, x, y] of need.values()) { if (DEM.busy >= 6) break; demLoad(zz, x, y); }
@@ -295,6 +298,7 @@ function drawOverlay() {
   };
   if (plan.home) marker(-2, plan.home, 'H', '#1e8e3e');
   plan.wps.forEach((p, i) => marker(i, p, String(i + 1), kindOf(p) === 'wp' ? '#1a73e8' : kindOf(p) === 'over' ? '#00838f' : '#7b1fa2'));
+  if (C.endOf(plan)) marker(-3, plan.end, 'E', '#c2410c');
   // north arrow
   g.save(); g.translate(w - 28, 28); g.beginPath(); g.arc(0, 0, 18, 0, 7); g.fillStyle = 'rgba(10,14,20,.6)'; g.fill(); g.rotate(-cam.yaw);
   g.beginPath(); g.moveTo(0, -14); g.lineTo(5, 0); g.lineTo(-5, 0); g.fillStyle = '#ff4d42'; g.fill(); g.fillStyle = '#fff'; g.fillText('N', 0, 8); g.restore();
@@ -306,6 +310,7 @@ const endIndex = () => { const l = plan.wps.at(-1); return l && kindOf(l) === 'a
 function addPoint(lat, lon) {
   if (Math.abs(lat) > 85 || Math.abs(lon) > 180) return;
   if (!plan.home) { remember(); plan.home = { lat, lon }; sel = -2; say('Launch point set. Click again to add waypoints.', 5000); }
+  else if (placingEnd) return setEnd(lat, lon);
   else {
     if (plan.wps.length >= MAX_WPS) return say('A plan holds at most ' + MAX_WPS + ' items');
     let at = endIndex();
@@ -325,17 +330,34 @@ function addPoint(lat, lon) {
   if (!org) setOrigin(lat, lon);
   changed();
 }
-const pointOf = (i) => (i === -2 ? plan.home : plan.wps[i]);
+const pointOf = (i) => (i === -2 ? plan.home : i === -3 ? plan.end : plan.wps[i]);
+// Finish somewhere other than the launch point. It starts at the height of the last waypoint.
+function setEnd(lat, lon, alt = plan.end?.alt ?? plan.wps.at(-1)?.alt ?? opt.alt, drop = -1) { // drop: a waypoint that becomes the end point
+  if (plan.wps.some((w) => kindOf(w) === 'approach')) { placingEnd = false; return say('A landing circuit already ends this flight'); }
+  remember(); if (drop >= 0) plan.wps.splice(drop, 1); plan.end = { lat, lon, alt }; plan.rth = false; placingEnd = false; picked.clear(); sel = -3; $('planitem')._h = null;
+  if (!org) setOrigin(lat, lon);
+  changed();
+}
+// What happens when the last waypoint is done: 'home', 'land', 'circle', 'point' or 'pointland'.
+function setFinish(v) {
+  const toPoint = v === 'point' || v === 'pointland';
+  remember(); plan.land = v === 'land' || v === 'pointland'; plan.rth = v === 'home' || v === 'land';
+  if (!toPoint) { plan.end = null; placingEnd = false; if (sel === -3) sel = -1; }
+  else if (!plan.end) { placingEnd = true; adding = 'wp'; say(plan.home ? 'Click where the flight should end' : 'Click to set the launch point, then where the flight should end', 6000); }
+  changed();
+}
 function removePoint(i) {
   remember();
-  if (i === -2) plan.home = null; else plan.wps.splice(i, 1);
+  if (i === -2) plan.home = null;
+  else if (i === -3) { plan.end = null; plan.rth = true; plan.land = false; } // back to returning home
+  else plan.wps.splice(i, 1);
   if (!plan.wps.length) plan.laps = 1;
   sel = -1; changed();
 }
-const setAlt = (i, m) => { plan.wps[i].alt = Math.round(clamp(m, -100, 6000)); changed(); };
+const setAlt = (i, m) => { pointOf(i).alt = Math.round(clamp(m, -100, 6000)); changed(); };
 
 function frameRoute() {
-  const pts = [plan.home, ...plan.wps].filter(Boolean);
+  const pts = [plan.home, ...plan.wps, C.endOf(plan)].filter(Boolean);
   if (!pts.length) return;
   const lats = pts.map((p) => p.lat), lons = pts.map((p) => p.lon);
   const lat = (Math.min(...lats) + Math.max(...lats)) / 2, lon = (Math.min(...lons) + Math.max(...lons)) / 2;
@@ -369,7 +391,7 @@ async function refreshCloud(ask) {
 }
 // Save the map tiles, terrain, buildings and airspace around a route, using the hub's ordinary offline download.
 async function saveMaps(p) {
-  const pts = [p.home, ...p.wps].filter(Boolean);
+  const pts = [p.home, ...p.wps, C.endOf(p)].filter(Boolean);
   if (!pts.length) return '';
   const lats = pts.map((q) => q.lat), lons = pts.map((q) => q.lon), pad = 0.015, wide = pad / Math.max(0.2, Math.cos(lats[0] * RAD));
   const area = `layer=sat&w=${Math.min(...lons) - wide}&s=${Math.min(...lats) - pad}&e=${Math.max(...lons) + wide}&n=${Math.max(...lats) + pad}&z0=10&extras=terrain,airspace,buildings`;
@@ -446,7 +468,7 @@ async function openPlan() {
   const r = await hub('/plans?id=' + id);
   if (r.status !== 200) { say(r.error || 'Could not open it', 8000); return refreshSaved(); }
   remember();
-  Object.assign(plan, { home: r.home, wps: r.wps, rth: r.rth, land: !!r.land, laps: r.laps ?? 1, smooth: !!r.smooth });
+  Object.assign(plan, { home: r.home, wps: r.wps, end: C.cleanEnd(r.end), rth: r.rth, land: !!r.land, laps: r.laps ?? 1, smooth: !!r.smooth });
   Object.assign(doc, { name: r.name, id: r.id, base: r.updated, snap: snapshot() });
   $('planname').value = r.name; sel = -1; res = C.analyse(plan, groundAt, opt.clear, 30, sums()); frameRoute(); changed();
 }
@@ -460,7 +482,7 @@ async function deletePlan() {
 }
 function newPlan() {
   if (!mayDiscard()) return;
-  remember(); Object.assign(plan, { home: null, wps: [], rth: true, land: false, laps: 1, smooth: true }); Object.assign(doc, { name: '', id: '', base: 0, snap: '' });
+  remember(); placingEnd = false; Object.assign(plan, { home: null, wps: [], end: null, rth: true, land: false, laps: 1, smooth: true }); Object.assign(doc, { name: '', id: '', base: 0, snap: '' });
   $('planname').value = ''; sel = -1; changed();
 }
 
@@ -534,7 +556,7 @@ function mapRefresh() {
   });
   const s = new Set(selection());
   const mark = (i, p, label, cls) => {
-    const m = put(p, `<div class="wpm ${cls}${sel === i ? ' sel' : s.has(i) ? ' grp' : ''}">${label}</div>`, 24, i >= 0 ? `${i + 1} ${KINDS[kindOf(p)].name}: right-click for more` : 'Launch point');
+    const m = put(p, `<div class="wpm ${cls}${sel === i ? ' sel' : s.has(i) ? ' grp' : ''}">${label}</div>`, 24, i >= 0 ? `${i + 1} ${KINDS[kindOf(p)].name}: right-click for more` : i === -3 ? 'End point' : 'Launch point');
     m.on('click', (e) => select(i, e.originalEvent));
     m.on('contextmenu', (e) => pointMenu(i, e.originalEvent.clientX, e.originalEvent.clientY));
     let from = null, others = [];
@@ -543,6 +565,7 @@ function mapRefresh() {
   };
   if (plan.home) mark(-2, plan.home, 'H', 'home');
   plan.wps.forEach((p, i) => mark(i, p, i + 1, kindOf(p) === 'wp' ? '' : kindOf(p) === 'over' ? 'over' : 'pat'));
+  if (C.endOf(plan)) mark(-3, plan.end, 'E', 'end');
   if (sel >= 0 && s.size <= 1) shapeHandles(plan.wps[sel], put, held);
 }
 // Yellow squares that set a pattern's direction and size by dragging, instead of typing them.
@@ -608,6 +631,12 @@ function drawProfile() {
     g.beginPath();
   }
   g.fillText('H', x0, y1 + 12);
+  const last = C.endOf(plan) && res.legs.find((l) => l.to === -1);
+  if (last) {
+    const x = X(last.start + last.len), y = Y(last.b.alt); dots.push({ i: -3, x, y });
+    g.beginPath(); g.arc(x, y, sel === -3 ? 9 : 7, 0, 7); g.fillStyle = '#c2410c'; g.fill(); g.lineWidth = 2; g.strokeStyle = sel === -3 ? ink : '#fff'; g.stroke();
+    g.fillStyle = mute; g.fillText('E', x, y1 + 12);
+  }
   prof = { dots, toAlt: (py) => lo + (hi - lo) * (y1 - py) / (y1 - y0) };
 }
 let profDrag = null, profHold = null;
@@ -624,7 +653,7 @@ const unspd = (v) => (imp() ? v / 2.23694 : v / 3.6);
 function checks() {
   const out = [], add = (level, text) => out.push([level, text]);
   if (!plan.home || !plan.wps.length) return out;
-  const names = (status) => [...new Set(res.legs.filter((l) => l.status === status).map((l) => (l.to >= 0 ? l.to + 1 : 'the way home')))].join(', ');
+  const names = (status) => [...new Set(res.legs.filter((l) => l.status === status).map((l) => (l.to >= 0 ? l.to + 1 : C.endOf(plan) ? 'the end point' : 'the way home')))].join(', ');
   if (names('hit')) add('hit', 'Into the ground on the way to: ' + names('hit') + '. Try Tools › Raise to clear terrain.');
   if (names('low')) add('low', 'Closer than ' + fmtH(opt.clear) + ' to the ground on the way to: ' + names('low'));
   if (res.unknown) add('low', 'Some of the ground under the route is not known yet, so it has not been checked');
@@ -645,6 +674,11 @@ function checks() {
     const g = groundAt(w.lat, w.lon);
     if (g != null && res.homeElev != null && Math.abs(g - res.homeElev) > 3) add('hit', `The landing point of ${i + 1} is ${fmtH(Math.abs(g - res.homeElev))} ${g > res.homeElev ? 'above' : 'below'} the launch point; the circuit expects them level`);
   });
+  if (C.endOf(plan) && plan.land) {
+    const g = groundAt(plan.end.lat, plan.end.lon);
+    if (g != null && res.homeElev != null && Math.abs(g - res.homeElev) > 3) add('low', `The end point is ${fmtH(Math.abs(g - res.homeElev))} ${g > res.homeElev ? 'above' : 'below'} the launch point. Set its landing elevation in INAV Configurator before flying.`);
+    add('note', 'What LAND does depends on the flight controller setup. Test it high up and be ready to take over.');
+  }
   for (const a of airHits) add(a.level, a.text);
   const first = res.route.items.find((m) => m.action !== 'JUMP' && m.action !== 'RTH');
   if (first && metres(plan.home, first) > 100) add('note', `The first waypoint is ${fmtD(metres(plan.home, first))} from launch. INAV only arms if nav_wp_max_safe_distance allows that (default 100 m).`);
@@ -685,7 +719,10 @@ function rows(edit) {
       `<td>${edit ? `<button data-a="ins" title="Insert a waypoint before this one">+</button><button data-a="up" title="Fly earlier"${i ? '' : ' disabled'}>↑</button><button data-a="down" title="Fly later"${i < plan.wps.length - 1 ? '' : ' disabled'}>↓</button><button data-a="del" title="Delete">✕</button>` : ''}</td></tr>`;
   });
   const home = res.legs.find((l) => l.to === -1);
-  if (home) h += `<tr><td>↩</td><td>${plan.land ? 'Return and land' : 'Return'}</td><td>–</td><td>–</td><td>${fmtD(home.len)}</td><td>${cell(home)}</td><td>${fmtT(res.time)}</td><td><span class="pill ${home.status}">${LABEL[home.status]}</span></td><td></td></tr>`;
+  if (home && C.endOf(plan)) {
+    const height = edit ? `<input type="number" step="10" value="${Math.round(CV.len(plan.end.alt))}" aria-label="Height at the end point">` : fmtH(plan.end.alt);
+    h += `<tr data-i="-3" class="${sel === -3 ? 'sel' : ''}"><td><b>E</b></td><td>${plan.land ? 'End and land' : 'End and circle'}</td><td>${height}</td><td>–</td><td>${fmtD(home.len)}</td><td>${cell(home)}</td><td>${fmtT(res.time)}</td><td><span class="pill ${home.status}">${LABEL[home.status]}</span></td><td>${edit ? '<button data-a="del" title="Remove the end point">✕</button>' : ''}</td></tr>`;
+  } else if (home) h += `<tr><td>↩</td><td>${plan.land ? 'Return and land' : 'Return'}</td><td>–</td><td>–</td><td>${fmtD(home.len)}</td><td>${cell(home)}</td><td>${fmtT(res.time)}</td><td><span class="pill ${home.status}">${LABEL[home.status]}</span></td><td></td></tr>`;
   return h;
 }
 
@@ -697,6 +734,7 @@ function drawItem() {
   const box = $('planitem'), w = sel >= 0 ? plan.wps[sel] : null;
   if (dialDrag || sliding || (box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT')) return;
   if (selection().length > 1) return setHTML(box, '');
+  if (sel === -3 && C.endOf(plan)) return setHTML(box, `<b>E · End point</b>${ctl('alt', 'Height', CV.len(plan.end.alt), 0, Math.round(CV.len(400)), 5, UN.len())}<div class="ctl"><span>On arrival</span><span class="two"><button data-f="land" data-v="0" class="${plan.land ? '' : 'on'}">Circle</button><button data-f="land" data-v="1" class="${plan.land ? 'on' : ''}">Land</button></span></div><span class="mute">Drag E on the map to move it.</span>`);
   if (!w) return setHTML(box, '<span class="mute">Select a waypoint or pattern to change it. Right-click one for more.</span>');
   const kind = kindOf(w), alt = CV.len(w.alt);
   let h = `<div class="ctl wide"><span><b>${sel + 1}</b> Type</span><select data-f="kind" class="plansel">${Object.entries(KINDS).map(([k, v]) => `<option value="${k}"${k === kind ? ' selected' : ''}>${v.name}</option>`).join('')}</select></div>` +
@@ -716,7 +754,7 @@ function setField(w, n, v) {
   else { const f = KINDS[kindOf(w)].fields[n]; w[n] = f.type === 'len' ? Math.round(unlen(v)) : v; w[n] = field(w, n); } // kept inside its limits
 }
 function editItem(e) {
-  const w = plan.wps[sel], t = e.target, n = t.dataset.f;
+  const w = sel === -3 ? plan.end : plan.wps[sel], t = e.target, n = t.dataset.f;
   if (!w || !n) return;
   const value = t.value, v = +value, live = e.type === 'input';
   if (t.type === 'range') { // moves the route while it is dragged; one undo step for the whole drag
@@ -804,7 +842,7 @@ function shift(dir) { // one place earlier or later
   reorder(s.map((i) => plan.wps[i]), dir < 0 ? s[0] - 1 : s.at(-1) + 2);
 }
 function removeSelected() {
-  if (sel === -2) return removePoint(-2);
+  if (sel === -2 || sel === -3) return removePoint(sel);
   const s = new Set(selection().map((i) => plan.wps[i]));
   if (!s.size) return;
   remember();
@@ -812,11 +850,12 @@ function removeSelected() {
   picked.clear(); sel = Math.min(at, plan.wps.length - 1); changed();
 }
 function raiseSelected(metresUp) {
+  if (sel === -3 && plan.end) { remember(); $('planitem')._h = null; return setAlt(-3, plan.end.alt + metresUp); }
   const s = selection(); if (!s.length) return;
   remember(); for (const i of s) plan.wps[i].alt = Math.round(clamp(plan.wps[i].alt + metresUp, -100, 6000)); $('planitem')._h = null; changed();
 }
 function nudge(east, north) { // metres
-  const s = sel === -2 ? [plan.home] : selection().map((i) => plan.wps[i]);
+  const s = sel === -2 || sel === -3 ? [pointOf(sel)] : selection().map((i) => plan.wps[i]);
   if (!s.length || !s[0]) return;
   remember(); for (const p of s) { p.lat = clamp(p.lat + north / R_M, -85, 85); p.lon += east / (R_M * Math.cos(p.lat * RAD)); } changed();
 }
@@ -868,6 +907,11 @@ function showMenu(x, y, title, entries) {
 function closeMenu() { $('planmenu').style.display = 'none'; }
 function pointMenu(i, x, y) {
   if (i === -2) { select(-2); return showMenu(x, y, 'Launch point', [['Remove the launch point', () => removePoint(-2), '⌫'], ['Centre the views here', () => centreOn(plan.home)]]); }
+  if (i === -3 && plan.end) {
+    select(-3);
+    return showMenu(x, y, 'End point', [[plan.land ? 'Circle here instead of landing' : 'Land here instead of circling', () => setFinish(plan.land ? 'point' : 'pointland')],
+      ['Return to the launch point instead', () => setFinish('home')], ['Centre the views here', () => centreOn(plan.end)], '-', ['Remove the end point', () => removePoint(-3), '⌫']]);
+  }
   if (i < 0 || !plan.wps[i]) return;
   if (!selection().includes(i)) select(i); else { sel = i; dirtyAll = true; }
   const n = selection().length, w = plan.wps[i], up = unlen(cfg.units === 'imperial' ? 50 : 10);
@@ -880,6 +924,7 @@ function pointMenu(i, x, y) {
     ['Fly earlier', () => shift(-1), '', i === 0], ['Fly later', () => shift(1), '', i === plan.wps.length - 1],
     ['Fly this first', () => reorder([w], 0), '', i === 0], '-',
     ...['wp', 'over', 'orbit', 'race'].filter((k) => k !== kindOf(w)).map((k) => ['Make it a ' + KINDS[k].name.toLowerCase(), () => { remember(); setKind(i, k); sel = i; $('planitem')._h = null; changed(); }]),
+    ['Make this the end point', () => setEnd(w.lat, w.lon, w.alt, i), '', kindOf(w) === 'approach' || plan.wps.length < 2],
     ['Select from here to the end', () => { picked.clear(); for (const q of plan.wps.slice(i)) picked.add(q); dirtyAll = true; }, '', i === plan.wps.length - 1],
     '-', ['Delete', removeSelected, '⌫']]);
 }
@@ -888,6 +933,7 @@ function groundMenu(lat, lon, x, y) {
     ['Add a waypoint here', () => addPoint(lat, lon)],
     plan.wps.length && ['Insert into the nearest leg', () => insertAt(legFor({ lat, lon }), { lat, lon, alt: plan.wps[Math.max(0, legFor({ lat, lon }) - 1)].alt })],
     ['Put the launch point here', () => { remember(); plan.home = { lat, lon }; select(-2); if (!org) setOrigin(lat, lon); changed(); }],
+    plan.home && ['End the flight here', () => setEnd(lat, lon)],
     '-', ['Undo', () => undoStep(undo, redo), '⌘Z', !undo.length], ['Select all waypoints', selectAll, '⌘A', !plan.wps.length], ['Fit the route', frameRoute, 'F']]);
 }
 function reversePicked() {
@@ -977,7 +1023,7 @@ function onKey(e) {
   if (sim) return simKey(e, k);
   if (view !== 'plan') return;
   if (mod && k === 's') { e.preventDefault(); t.blur?.(); return savePlan(); }
-  if (k === 'Escape') { closeMenu(); help(false); if (typing) return t.blur(); picked.clear(); sel = -1; adding = 'wp'; dirtyAll = true; return; }
+  if (k === 'Escape') { closeMenu(); help(false); if (typing) return t.blur(); picked.clear(); sel = -1; adding = 'wp'; placingEnd = false; dirtyAll = true; return; }
   if (typing || (t.type === 'range' && /^Arrow/.test(k))) return;
   const step = e.shiftKey ? 100 : 10, up = unlen(cfg.units === 'imperial' ? (e.shiftKey ? 100 : 25) : (e.shiftKey ? 50 : 10));
   const act = mod ? { z: () => (e.shiftKey ? undoStep(redo, undo) : undoStep(undo, redo)), y: () => undoStep(redo, undo), a: selectAll, d: duplicate }[k]
@@ -998,7 +1044,8 @@ function startSim() {
   if (sim) return;
   if (!plan.home || !plan.wps.length) return say('Add a launch point and a waypoint first');
   if (!window.CLOUD && (demo || Date.now() - lastRx < 3000)) return say(demo ? 'Stop demo mode first' : 'The aircraft is sending telemetry. Simulate when it is switched off.', 6000);
-  const pts = C.flightTrack(plan, sums());
+  const eg = C.endOf(plan) && groundAt(plan.end.lat, plan.end.lon), hg = groundAt(plan.home.lat, plan.home.lon);
+  const pts = C.flightTrack(plan, { ...sums(), endGround: eg != null && hg != null ? eg - hg : 0 });
   if (pts.length < 2) return say('There is nothing to fly yet');
   let total = 0, course = bearing(pts[0], pts[1]);
   const legs = [];
@@ -1051,8 +1098,8 @@ function simFrame(now) {
   St.armed = true; St.t0 = ms - sim.t * 1000; St.t1 = null;
   if (sim.jumped) { P.length = 0; trackVer++; sim.trail = -1; sim.jumped = false; }
   if (sim.t - sim.trail > 0.6) { sim.trail = sim.t; addP(lat, lon); }
-  const to = leg.item >= 0 ? plan.wps[leg.item] : sim.home;
-  $('simnext').textContent = sim.t >= sim.total ? 'Arrived' : to ? `Next: ${leg.item >= 0 ? leg.item + 1 + ' ' + (KINDS[kindOf(to)].tag || '').toLowerCase() : 'launch'} · ${fmtD(metres({ lat, lon }, to))}` : '';
+  const finish = C.endOf(plan), to = leg.item >= 0 ? plan.wps[leg.item] : finish || sim.home;
+  $('simnext').textContent = sim.t >= sim.total ? 'Arrived' : to ? `Next: ${leg.item >= 0 ? leg.item + 1 + ' ' + (KINDS[kindOf(to)].tag || '').toLowerCase() : finish ? 'end point' : 'launch'} · ${fmtD(metres({ lat, lon }, to))}` : '';
   $('simtime').textContent = fmtT(sim.t) + ' / ' + fmtT(sim.total);
   if (document.activeElement !== $('simpos')) $('simpos').value = Math.round(sim.t / sim.total * 1000);
   if (sim.t >= sim.total && sim.playing) { sim.playing = false; $('simplay').textContent = 'Replay'; }
@@ -1077,11 +1124,11 @@ function drawSimRoute(lat0, lon0) {
     g.beginPath(); g.moveTo(...scr(a)); g.lineTo(...scr(b)); g.stroke();
   });
   g.font = '600 12px system-ui,"Segoe UI",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  plan.wps.forEach((p, i) => {
-    const q = clip(p); if (q[2] < 30 || i > 119) return;
+  [...plan.wps, ...(C.endOf(plan) ? [plan.end] : [])].forEach((p, i) => {
+    const q = clip(p); if (q[2] < 30 || i > 120) return;
     const [x, y] = scr(q);
     g.beginPath(); g.arc(x, y, 10, 0, 7); g.fillStyle = 'rgba(123,31,162,.9)'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.stroke();
-    g.fillStyle = '#fff'; g.fillText(i + 1, x, y + 0.5);
+    g.fillStyle = '#fff'; g.fillText(p === plan.end ? 'E' : i + 1, x, y + 0.5);
   });
 }
 function simKey(e, k) {
@@ -1155,13 +1202,14 @@ function tool(name) {
     const g0 = plan.home && groundAt(plan.home.lat, plan.home.lon);
     if (g0 == null || plan.wps.some((w) => groundAt(w.lat, w.lon) == null)) return say('The ground under the route is not all loaded yet. Try again in a moment.', 6000);
     for (const w of plan.wps) if (kindOf(w) !== 'approach') w.alt = Math.round(clamp(groundAt(w.lat, w.lon) - g0 + opt.alt, -100, 6000));
+    if (C.endOf(plan) && groundAt(plan.end.lat, plan.end.lon) != null) plan.end.alt = Math.round(clamp(groundAt(plan.end.lat, plan.end.lon) - g0 + opt.alt, -100, 6000));
     C.fixHeights(plan, groundAt, opt.clear, sums());
     say(`Heights set ${fmtH(opt.alt)} above the ground, and raised where a leg needed it`, 6000);
   } else if (name === 'simplify') {
     const next = C.simplify(plan.wps, 15), n = plan.wps.length - next.length;
     if (!n) return say('No waypoint can go without changing the shape of the route');
     plan.wps = next; picked.clear(); say(`Removed ${n} waypoint${n === 1 ? '' : 's'} that added less than ${fmtH(15)} of shape. Undo brings them back.`, 6000);
-  } else if (name === 'level') { for (const w of plan.wps) w.alt = Math.round(opt.alt); say(`Every height set to ${fmtH(opt.alt)}`); }
+  } else if (name === 'level') { for (const w of plan.wps) w.alt = Math.round(opt.alt); if (plan.end) plan.end.alt = Math.round(opt.alt); say(`Every height set to ${fmtH(opt.alt)}`); }
   else if (name === 'print') return printLog();
   remember(before); sel = -1; changed();
 }
@@ -1209,7 +1257,7 @@ function syncControls() {
   const set = (id, v) => { if (document.activeElement !== $(id)) $(id).value = v; };
   set('planalt', Math.round(CV.len(opt.alt))); set('planmin', Math.round(CV.len(opt.clear))); set('planspd', Math.round(CV.spd(opt.speed)));
   set('planbank', opt.bank); set('planloiter', Math.round(CV.len(opt.loiter))); set('planclimb', opt.climb); set('planwdir', Math.round(opt.windFrom)); set('planwspd', Math.round(CV.spd(opt.wind))); set('planendure', opt.endure || '');
-  set('planadd', adding); set('planend', !plan.rth ? 'circle' : plan.land ? 'land' : 'home'); set('planlaps', plan.laps === 0 ? '' : plan.laps);
+  set('planadd', adding); set('planend', plan.rth ? (plan.land ? 'land' : 'home') : plan.end || placingEnd ? (plan.land ? 'pointland' : 'point') : 'circle'); set('planlaps', plan.laps === 0 ? '' : plan.laps);
   $('planend').disabled = plan.wps.some((w) => kindOf(w) === 'approach');
   $('plansmooth').textContent = 'Smooth turns: ' + (plan.smooth ? 'On' : 'Off'); $('plansmooth').classList.toggle('on', plan.smooth);
   for (const e of document.querySelectorAll('.planlen')) e.textContent = UN.len();
@@ -1219,7 +1267,7 @@ function syncControls() {
   $('planundo').disabled = !undo.length; $('planredo').disabled = !redo.length;
   for (const b of $('planshow').children) b.classList.toggle('on', b.dataset.show === opt.show);
   $('plangrid').dataset.show = opt.show;
-  $('planhint').textContent = !plan.home ? 'Click where you will take off' : !plan.wps.length ? 'Now click to add waypoints' : adding !== 'wp' ? `Click where the ${KINDS[adding].name.toLowerCase()} goes` : '';
+  $('planhint').textContent = !plan.home ? 'Click where you will take off' : placingEnd ? 'Click where the flight should end' : !plan.wps.length ? 'Now click to add waypoints' : adding !== 'wp' ? `Click where the ${KINDS[adding].name.toLowerCase()} goes` : '';
   $('planhere').style.display = typeof Home !== 'undefined' && Home ? '' : 'none';
 }
 
@@ -1243,13 +1291,13 @@ function initControls() {
   $('planendure').onchange = () => { opt.endure = clamp(Math.round(+$('planendure').value) || 0, 0, 1000); $('planendure').blur(); changed(); };
   $('planadd').innerHTML = Object.entries(KINDS).map(([k, v]) => `<option value="${k}">${v.name}</option>`).join('');
   $('planadd').onchange = () => { adding = $('planadd').value; $('planadd').blur(); if (adding !== 'wp') say(plan.home ? `Click where the ${KINDS[adding].name.toLowerCase()} goes` : 'Click to set the launch point first', 5000); changed(); };
-  $('planend').onchange = () => { remember(); const v = $('planend').value; plan.rth = v !== 'circle'; plan.land = v === 'land'; $('planend').blur(); changed(); };
+  $('planend').onchange = () => { const v = $('planend').value; $('planend').blur(); setFinish(v); };
   $('planlaps').onchange = () => { remember(); const v = $('planlaps').value; plan.laps = v === '' || +v <= 0 ? 0 : clamp(Math.round(+v), 1, 100); $('planlaps').blur(); changed(); };
   $('plansmooth').onclick = () => { remember(); plan.smooth = !plan.smooth; changed(); };
   $('plantool').onchange = () => { const v = $('plantool').value; $('plantool').value = ''; $('plantool').blur(); tool(v); };
   $('planitem').addEventListener('change', editItem);
   $('planitem').addEventListener('input', editItem);
-  $('planitem').addEventListener('click', (e) => { const b = e.target.closest('button[data-v]'); if (!b || !plan.wps[sel]) return; remember(); setField(plan.wps[sel], b.dataset.f, +b.dataset.v); $('planitem')._h = null; changed(); });
+  $('planitem').addEventListener('click', (e) => { const b = e.target.closest('button[data-v]'); if (!b) return; if (b.dataset.f === 'land') { $('planitem')._h = null; return setFinish(+b.dataset.v ? 'pointland' : 'point'); } if (!plan.wps[sel]) return; remember(); setField(plan.wps[sel], b.dataset.f, +b.dataset.v); $('planitem')._h = null; changed(); });
   initSliders(); initDials(); initList(); initSim();
   $('planredo').onclick = () => undoStep(redo, undo);
   $('plankeys').onclick = () => help(true);
@@ -1273,7 +1321,7 @@ function initControls() {
   $('planfit').onclick = frameRoute;
   $('plantop').onclick = () => { cam.yaw = 0; cam.pit = cam.pit > 1.4 ? 0.75 : 1.5; dirty3d = true; };
   $('planundo').onclick = () => undoStep(undo, redo);
-  $('planclear').onclick = () => { if (!(plan.home || plan.wps.length) || !confirm('Delete the whole route?')) return; remember(); plan.home = null; plan.wps = []; plan.laps = 1; sel = -1; changed(); };
+  $('planclear').onclick = () => { if (!(plan.home || plan.wps.length) || !confirm('Delete the whole route?')) return; remember(); plan.home = null; plan.wps = []; plan.end = null; plan.rth = true; placingEnd = false; plan.laps = 1; sel = -1; changed(); };
   $('planhere').onclick = () => { if (!Home) return; remember(); plan.home = { lat: Home.lat, lon: Home.lon }; sel = -2; frameRoute(); changed(); };
   $('planexp').onclick = () => {
     if (!plan.wps.length) return say('Add a waypoint first');
