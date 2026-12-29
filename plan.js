@@ -4,90 +4,16 @@
 // Loaded after the dashboard's own script, whose terrain (DEM), matrices, units and map helpers it uses.
 (function () {
 
-// ---- The route itself (no DOM here, so the tests can call these directly) ----
-// A plan: {home:{lat,lon}|null, wps:[{lat,lon,alt}], rth}. Every `alt` is metres above the launch point.
-const R_M = 111320, RAD = Math.PI / 180, MAX_WPS = 120, ON_LAUNCH = 30;
-const metres = (a, b) => Math.hypot((b.lon - a.lon) * R_M * Math.cos((a.lat + b.lat) / 2 * RAD), (b.lat - a.lat) * R_M);
-const bearing = (a, b) => (Math.atan2((b.lon - a.lon) * Math.cos((a.lat + b.lat) / 2 * RAD), b.lat - a.lat) / RAD + 360) % 360;
-
-// The legs in flying order. The climb from the launch point is a straight ramp; the way home holds the last waypoint's height.
-function legsOf(plan) {
-  const { home, wps } = plan, out = [];
-  if (!home || !wps.length) return out;
-  let prev = { lat: home.lat, lon: home.lon, alt: 0 };
-  wps.forEach((w, i) => { out.push({ a: prev, b: w, to: i }); prev = w; });
-  if (plan.rth) out.push({ a: prev, b: { lat: home.lat, lon: home.lon, alt: prev.alt }, to: -1 });
-  return out;
-}
-
-// Walks every leg over the ground. `ground(lat,lon)` gives metres above sea level, or null while it is not known.
-// A leg's status is 'hit' (into the ground), 'low' (under minClear), 'unknown' (elevation missing) or 'ok'.
-// Being low is expected (`excused`) right at the launch point, and on the climb to waypoint 1 while the aircraft has not yet
-// reached minClear, as long as the ground there is no higher than where it took off.
-function analyse(plan, ground, minClear = 30, step = 30) {
-  const g0 = plan.home ? ground(plan.home.lat, plan.home.lon) : null;
-  const res = { homeElev: g0, legs: [], length: 0, minClear: null, unknown: false };
-  for (const leg of legsOf(plan)) {
-    const len = metres(leg.a, leg.b), n = Math.max(1, Math.min(600, Math.ceil(len / step))), samples = [];
-    let min = null, unknown = g0 == null, hit = false;
-    for (let k = 0; k <= n; k++) {
-      const f = k / n, lat = leg.a.lat + (leg.b.lat - leg.a.lat) * f, lon = leg.a.lon + (leg.b.lon - leg.a.lon) * f;
-      const alt = leg.a.alt + (leg.b.alt - leg.a.alt) * f, g = ground(lat, lon);
-      const clear = g == null || g0 == null ? null : g0 + alt - g;
-      const excused = metres(plan.home, { lat, lon }) < ON_LAUNCH || (leg.to === 0 && leg.b.alt >= minClear && alt < minClear && g != null && g0 != null && g - g0 <= 3);
-      samples.push({ d: res.length + len * f, lat, lon, alt, ground: g, clear, excused });
-      if (clear == null) { unknown = true; continue; }
-      if (excused) continue;
-      if (min == null || clear < min) min = clear;
-      if (clear <= 0) hit = true;
-    }
-    const status = hit ? 'hit' : min != null && min < minClear ? 'low' : unknown ? 'unknown' : 'ok';
-    res.legs.push({ ...leg, len, start: res.length, min, status, samples, bearing: bearing(leg.a, leg.b) });
-    res.length += len;
-    if (min != null && (res.minClear == null || min < res.minClear)) res.minClear = min;
-    if (unknown) res.unknown = true;
-  }
-  return res;
-}
-
-// ---- INAV mission files (the XML that INAV Configurator and mwp read and write) ----
-function toMission(plan) {
-  const items = plan.wps.map((w) => ({ action: 'WAYPOINT', lat: w.lat.toFixed(7), lon: w.lon.toFixed(7), alt: Math.round(w.alt) }));
-  if (plan.rth && items.length) items.push({ action: 'RTH', lat: 0, lon: 0, alt: 0 });
-  const meta = plan.home ? ` <mwp home-x="${plan.home.lon.toFixed(7)}" home-y="${plan.home.lat.toFixed(7)}"/>\n` : '';
-  return '<?xml version="1.0" encoding="utf-8"?>\n<mission>\n <version value="2.3-pre8"/>\n' + meta + items.map((m, i) =>
-    ` <missionitem no="${i + 1}" action="${m.action}" lat="${m.lat}" lon="${m.lon}" alt="${m.alt}" parameter1="0" parameter2="0" parameter3="0" flag="${i === items.length - 1 ? 165 : 0}"/>\n`).join('') + '</mission>\n';
-}
-
-// Reads a mission file back. Throws with a plain message rather than loading something that would be drawn wrongly.
-function fromMission(xml) {
-  if (!/<mission[\s>]/i.test(xml)) throw new Error('That is not an INAV mission file.');
-  const attrs = (tag) => Object.fromEntries([...tag.matchAll(/([\w-]+)\s*=\s*"([^"]*)"/g)].map((m) => [m[1].toLowerCase(), m[2]]));
-  const point = (lat, lon) => Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 85 && Math.abs(lon) <= 180 && (lat !== 0 || lon !== 0);
-  const plan = { home: null, wps: [], rth: false }, skipped = [];
-  const meta = xml.match(/<(?:mwp|meta)\b[^>]*>/i);
-  if (meta) { const a = attrs(meta[0]), lat = +a['home-y'], lon = +a['home-x']; if (point(lat, lon)) plan.home = { lat, lon }; }
-  for (const [tag] of xml.matchAll(/<missionitem\b[^>]*>/gi)) {
-    const a = attrs(tag), action = (a.action || '').toUpperCase();
-    if (action === 'RTH') { plan.rth = true; continue; }
-    if (!['WAYPOINT', 'POSHOLD_UNLIM', 'POSHOLD_TIME', 'LAND'].includes(action)) { skipped.push(action || 'unnamed'); continue; }
-    if (+a.parameter3 & 1) throw new Error('This mission uses sea-level altitudes, which the planner cannot read yet.');
-    const lat = +a.lat, lon = +a.lon, alt = +a.alt;
-    if (!point(lat, lon) || !Number.isFinite(alt)) throw new Error('A waypoint in this file has no usable position.');
-    if (action !== 'WAYPOINT') skipped.push(action + ' (kept as a plain waypoint)');
-    plan.wps.push({ lat, lon, alt: Math.max(-500, Math.min(10000, alt)) });
-  }
-  if (!plan.wps.length) throw new Error('No waypoints in that file.');
-  if (plan.wps.length > MAX_WPS) throw new Error('That file has more than ' + MAX_WPS + ' waypoints.');
-  return { plan, skipped };
-}
-
-if (typeof module !== 'undefined' && module.exports) module.exports = { metres, bearing, legsOf, analyse, toMission, fromMission };
-if (typeof document === 'undefined') return;
+// The route's own sums are in plan-core.js, loaded before this.
+const C = window.PlanCore, { MAX_WPS, KINDS, kindOf, field, metres, bearing } = C;
+const R_M = 111320, RAD = Math.PI / 180;
 
 // ---- State ----
-const plan = { home: null, wps: [], rth: true };
-const opt = { alt: 100, clear: 30, speed: 18, img: 'sat', drag: 'move' };
+const plan = { home: null, wps: [], rth: true, land: false, laps: 1, smooth: true };
+const opt = { alt: 100, clear: 30, speed: 18, bank: 35, loiter: 75, climb: 20, windFrom: 0, wind: 0, endure: 0, img: 'sat', drag: 'move' };
+// What the sums need from those settings.
+const sums = () => ({ speed: opt.speed, bank: opt.bank, loiter: opt.loiter, climb: opt.climb, wind: { from: opt.windFrom, speed: opt.wind } });
+let adding = 'wp';          // what the next click places
 // Which saved plan on the hub this route came from: its name, version stamp, and the route as it was saved.
 const doc = { name: '', id: '', base: 0, snap: '' };
 try { const s = JSON.parse(localStorage.getItem('plan') || '{}'); if (s.plan) Object.assign(plan, s.plan); if (s.opt) Object.assign(opt, s.opt); if (s.doc) Object.assign(doc, s.doc); } catch (e) {}
@@ -97,7 +23,7 @@ if (plan.home && !(Number.isFinite(plan.home.lat) && Number.isFinite(plan.home.l
 const undo = [];
 let saved = [];             // the hub's list of saved plans
 let sel = -1;               // selected waypoint, -2 = the launch point
-let res = analyse(plan, () => null);
+let res = C.analyse(plan, () => null);
 let dirty3d = true, dirtyAll = true;
 
 const snapshot = () => JSON.stringify(plan);
@@ -117,6 +43,8 @@ const base = () => res.homeElev ?? 0; // y = 0 is sea level minus this, so the l
 const yAt = (x, z) => { const p = toLL(x, z), g = groundAt(p.lat, p.lon); return g == null ? 0 : g - base(); };
 // Route heights are relative to the launch point, which is y = 0. Without one, stand them on the ground under them.
 const wpY = (p) => (plan.home ? p.alt : yAt(...toW(p.lat, p.lon)) + p.alt);
+// A landing circuit is placed by its touchdown point, so its handle sits on the ground.
+const markY = (p) => (kindOf(p) === 'approach' ? yAt(...toW(p.lat, p.lon)) : wpY(p));
 
 function setOrigin(lat, lon) {
   org = { lat, lon }; cam.tx = cam.tz = 0; mesh.key = ''; dirtyAll = true;
@@ -308,11 +236,11 @@ function drawOverlay() {
       const s = pts[k].s, st = s.clear == null ? 'unknown' : s.excused ? 'ok' : s.clear <= 0 ? 'hit' : s.clear < opt.clear ? 'low' : 'ok';
       g.lineWidth = 3; g.strokeStyle = COLOUR[st]; line3d(g, pts[k - 1].p, pts[k].p);
     }
-    if (leg.to < 0) { const end = pts.at(-1); g.lineWidth = 2; g.strokeStyle = 'rgba(255,255,255,.8)'; line3d(g, end.ground, end.p); } // down to land
+    if (leg.to === -1) { const end = pts.at(-1); g.lineWidth = 2; g.strokeStyle = 'rgba(255,255,255,.8)'; line3d(g, end.ground, end.p); } // down to land
   }
   g.setLineDash([]); g.font = '600 12px Roboto,"Segoe UI",system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
   const marker = (i, point, label, fill) => {
-    const [x, z] = toW(point.lat, point.lon), gy = yAt(x, z), alt = point.alt, y = i === -2 ? gy : wpY(point), s = project([x, y, z]); if (!s) return;
+    const [x, z] = toW(point.lat, point.lon), gy = yAt(x, z), alt = point.alt, y = i === -2 ? gy : markY(point), s = project([x, y, z]); if (!s) return;
     if (i !== -2) { g.lineWidth = 1.5; g.strokeStyle = 'rgba(255,255,255,.8)'; line3d(g, [x, gy, z], [x, y, z]); }
     g.beginPath(); g.arc(s[0], s[1], sel === i ? 14 : 11, 0, 7); g.fillStyle = fill; g.fill();
     g.lineWidth = sel === i ? 3 : 1.5; g.strokeStyle = sel === i ? '#fff' : '#10161f'; g.stroke();
@@ -321,19 +249,34 @@ function drawOverlay() {
     handles.push({ i, x: s[0], y: s[1] });
   };
   if (plan.home) marker(-2, plan.home, 'H', '#1e8e3e');
-  plan.wps.forEach((p, i) => marker(i, p, String(i + 1), '#1a73e8'));
+  plan.wps.forEach((p, i) => marker(i, p, String(i + 1), kindOf(p) === 'wp' ? '#1a73e8' : kindOf(p) === 'over' ? '#00838f' : '#7b1fa2'));
   // north arrow
   g.save(); g.translate(w - 28, 28); g.beginPath(); g.arc(0, 0, 18, 0, 7); g.fillStyle = 'rgba(10,14,20,.6)'; g.fill(); g.rotate(-cam.yaw);
   g.beginPath(); g.moveTo(0, -14); g.lineTo(5, 0); g.lineTo(-5, 0); g.fillStyle = '#ff4d42'; g.fill(); g.fillStyle = '#fff'; g.fillText('N', 0, 8); g.restore();
 }
 
 // ---- Editing ----
+// Where a new item goes: at the end, but ahead of a landing circuit, which has to stay last.
+const endIndex = () => { const l = plan.wps.at(-1); return l && kindOf(l) === 'approach' ? plan.wps.length - 1 : plan.wps.length; };
 function addPoint(lat, lon) {
   if (Math.abs(lat) > 85 || Math.abs(lon) > 180) return;
-  if (plan.wps.length >= MAX_WPS) return say('INAV missions hold at most ' + MAX_WPS + ' waypoints');
-  remember();
-  if (!plan.home) { plan.home = { lat, lon }; sel = -2; say('Launch point set. Click again to add waypoints.', 5000); }
-  else { const last = plan.wps.at(-1); plan.wps.push({ lat, lon, alt: last ? last.alt : opt.alt }); sel = plan.wps.length - 1; }
+  if (!plan.home) { remember(); plan.home = { lat, lon }; sel = -2; say('Launch point set. Click again to add waypoints.', 5000); }
+  else {
+    if (plan.wps.length >= MAX_WPS) return say('A plan holds at most ' + MAX_WPS + ' items');
+    let at = endIndex();
+    if (adding === 'approach' && at < plan.wps.length) return say('This plan already has a landing circuit');
+    remember();
+    const prev = at ? plan.wps[at - 1] : plan.home, w = { lat, lon, alt: at ? prev.alt : opt.alt };
+    if (adding !== 'wp') {
+      w.kind = adding;
+      for (const n in KINDS[adding].fields) w[n] = KINDS[adding].fields[n].def;
+      // point the new pattern the way the aircraft is already going; land into the wind when there is some
+      if ('course' in w) w.course = Math.round(adding === 'approach' && opt.wind > 0 ? opt.windFrom : bearing(prev, w)) % 360;
+      say(KINDS[adding].name + ' added. Its settings are under the map.', 5000);
+      adding = 'wp';
+    }
+    plan.wps.splice(at, 0, w); sel = at;
+  }
   if (!org) setOrigin(lat, lon);
   changed();
 }
@@ -341,6 +284,7 @@ const pointOf = (i) => (i === -2 ? plan.home : plan.wps[i]);
 function removePoint(i) {
   remember();
   if (i === -2) plan.home = null; else plan.wps.splice(i, 1);
+  if (!plan.wps.length) plan.laps = 1;
   sel = -1; changed();
 }
 const setAlt = (i, m) => { plan.wps[i].alt = Math.round(clamp(m, -100, 6000)); changed(); };
@@ -401,9 +345,9 @@ async function openPlan() {
   const r = await hub('/plans?id=' + id);
   if (r.status !== 200) { say(r.error || 'Could not open it', 8000); return refreshSaved(); }
   remember();
-  Object.assign(plan, { home: r.home, wps: r.wps, rth: r.rth });
+  Object.assign(plan, { home: r.home, wps: r.wps, rth: r.rth, land: !!r.land, laps: r.laps ?? 1, smooth: !!r.smooth });
   Object.assign(doc, { name: r.name, id: r.id, base: r.updated, snap: snapshot() });
-  $('planname').value = r.name; sel = -1; res = analyse(plan, groundAt, opt.clear); frameRoute(); changed();
+  $('planname').value = r.name; sel = -1; res = C.analyse(plan, groundAt, opt.clear, 30, sums()); frameRoute(); changed();
 }
 async function deletePlan() {
   const p = saved.find((x) => x.id === $('planlist').value);
@@ -415,7 +359,7 @@ async function deletePlan() {
 }
 function newPlan() {
   if (!mayDiscard()) return;
-  remember(); Object.assign(plan, { home: null, wps: [], rth: true }); Object.assign(doc, { name: '', id: '', base: 0, snap: '' });
+  remember(); Object.assign(plan, { home: null, wps: [], rth: true, land: false, laps: 1, smooth: true }); Object.assign(doc, { name: '', id: '', base: 0, snap: '' });
   $('planname').value = ''; sel = -1; changed();
 }
 
@@ -442,14 +386,15 @@ function mapRefresh() {
   }
   pmLine.clearLayers(); for (const m of pmMarks) pm.removeLayer(m); pmMarks = [];
   for (const leg of res.legs) L.polyline([[leg.a.lat, leg.a.lon], [leg.b.lat, leg.b.lon]], { color: leg.status === 'ok' ? '#2F80ED' : COLOUR[leg.status], weight: 4, dashArray: leg.to < 0 ? '8 7' : '', interactive: false }).addTo(pmLine);
+  for (const f of airHits) if (f.feature) L.geoJSON(f.feature, { interactive: false, style: { color: '#c026d3', weight: 2, fillOpacity: .08 } }).addTo(pmLine);
   const mark = (i, p, label, cls) => {
-    const m = L.marker([p.lat, p.lon], { draggable: true, icon: L.divIcon({ className: '', iconSize: [24, 24], iconAnchor: [12, 12], html: `<div class="wpm ${cls}${sel === i ? ' sel' : ''}">${label}</div>` }) }).addTo(pm);
+    const m = L.marker([p.lat, p.lon], { draggable: true, icon: L.divIcon({ className: '', iconSize: [24, 24], iconAnchor: [12, 12], html: `<div class="wpm ${cls}${sel === i ? ' sel' : ''}">${label}</div>` }), title: i >= 0 ? KINDS[kindOf(p)].name : 'Launch point' }).addTo(pm);
     m.on('click', () => { sel = i; dirtyAll = true; });
     m.on('dragend', () => { const q = m.getLatLng().wrap(); remember(); const o = pointOf(i); o.lat = clamp(q.lat, -85, 85); o.lon = q.lng; sel = i; changed(); });
     pmMarks.push(m);
   };
   if (plan.home) mark(-2, plan.home, 'H', 'home');
-  plan.wps.forEach((p, i) => mark(i, p, i + 1, ''));
+  plan.wps.forEach((p, i) => mark(i, p, i + 1, kindOf(p) === 'wp' ? '' : kindOf(p) === 'over' ? 'over' : 'pat'));
 }
 
 // ---- The side view: ground under the route, the route above it, and dots to drag up and down ----
@@ -464,10 +409,11 @@ function drawProfile() {
   if (!res.legs.length) { g.textAlign = 'center'; g.fillText('The side view of your route appears here once there is a launch point and a waypoint.', w / 2, h / 2, w - 20); return; }
   const g0 = res.homeElev ?? 0, all = res.legs.flatMap((l) => l.samples);
   let lo = 0, hi = 50;
+  const total = res.legs.at(-1).start + res.legs.at(-1).len; // the drawn track, without repeats (a closing circle adds no distance)
   for (const s of all) { const gy = s.ground == null ? 0 : s.ground - g0; lo = Math.min(lo, gy, s.alt); hi = Math.max(hi, gy + opt.clear, s.alt); }
   // while a dot is being dragged the scale holds still, or it would slide away under the pointer
   if (profDrag != null && profHold) [lo, hi] = profHold; else { hi += (hi - lo) * 0.15; profHold = [lo, hi]; }
-  const x0 = 54, x1 = w - 12, y0 = 10, y1 = h - 22, X = (d) => x0 + (x1 - x0) * d / (res.length || 1), Y = (m) => y1 - (y1 - y0) * (m - lo) / (hi - lo);
+  const x0 = 54, x1 = w - 12, y0 = 10, y1 = h - 22, X = (d) => x0 + (x1 - x0) * d / (total || 1), Y = (m) => y1 - (y1 - y0) * (m - lo) / (hi - lo);
   g.textAlign = 'right'; g.textBaseline = 'middle'; g.strokeStyle = css.getPropertyValue('--out'); g.lineWidth = 1;
   for (let k = 0; k <= 3; k++) { const m = lo + (hi - lo) * k / 3; g.beginPath(); g.moveTo(x0, Y(m)); g.lineTo(x1, Y(m)); g.stroke(); g.fillText(Math.round(CV.len(m)) + ' ' + UN.len(), x0 - 5, Y(m)); }
   // ground, in runs: a gap means the elevation there is not loaded
@@ -485,51 +431,206 @@ function drawProfile() {
   for (const leg of res.legs) { g.strokeStyle = leg.status === 'ok' ? '#2F80ED' : COLOUR[leg.status]; g.beginPath(); g.moveTo(X(leg.start), Y(leg.a.alt)); g.lineTo(X(leg.start + leg.len), Y(leg.b.alt)); g.stroke(); }
   const dots = [];
   g.textAlign = 'center';
-  for (const leg of res.legs) if (leg.to >= 0) {
-    const x = X(leg.start + leg.len), y = Y(leg.b.alt); dots.push({ i: leg.to, x, y });
+  for (const leg of res.legs) if (leg.to >= 0 && leg.end) {
+    const x = X(leg.start + leg.len), y = Y(leg.b.alt); if (kindOf(plan.wps[leg.to]) !== 'approach') dots.push({ i: leg.to, x, y });
     g.beginPath(); g.arc(x, y, sel === leg.to ? 9 : 7, 0, 7); g.fillStyle = '#1a73e8'; g.fill(); g.lineWidth = 2; g.strokeStyle = sel === leg.to ? ink : '#fff'; g.stroke();
     g.fillStyle = mute; g.fillText(String(leg.to + 1), x, y1 + 12);
+    g.beginPath();
   }
   g.fillText('H', x0, y1 + 12);
   prof = { dots, toAlt: (py) => lo + (hi - lo) * (y1 - py) / (y1 - y0) };
 }
 let profDrag = null, profHold = null;
 
-// ---- Numbers and the waypoint list ----
+// ---- Numbers, the list, the selected item and the flight check ----
 const LABEL = { ok: 'Clear', low: 'Low', hit: 'Hits ground', unknown: 'No terrain data' };
+const fmtD = (m) => dist(m).join(' '), fmtH = (m) => (m == null ? '–' : Math.round(CV.len(m)) + ' ' + UN.len());
+const fmtT = (s) => { s = Math.round(s); return s >= 3600 ? Math.floor(s / 3600) + ' h ' + Math.round(s % 3600 / 60) + ' min' : Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const deg = (d) => String(Math.round(d) % 360).padStart(3, '0') + '°';
+const unlen = (v) => (imp() ? v / 3.28084 : v);
+const unspd = (v) => (imp() ? v / 2.23694 : v / 3.6);
+
+// What a crew would want pointed out before flying: worst first. [level, text], level = hit | low | note
+function checks() {
+  const out = [], add = (level, text) => out.push([level, text]);
+  if (!plan.home || !plan.wps.length) return out;
+  const names = (status) => [...new Set(res.legs.filter((l) => l.status === status).map((l) => (l.to >= 0 ? l.to + 1 : 'the way home')))].join(', ');
+  if (names('hit')) add('hit', 'Into the ground on the way to: ' + names('hit') + '. Try Tools › Raise to clear terrain.');
+  if (names('low')) add('low', 'Closer than ' + fmtH(opt.clear) + ' to the ground on the way to: ' + names('low'));
+  if (res.unknown) add('low', 'Some of the ground under the route is not known yet, so it has not been checked');
+  const n = res.route.items.length;
+  if (n > MAX_WPS) add('hit', `This needs ${n} INAV waypoints and INAV holds ${MAX_WPS}. Turn off Smooth turns or make the patterns smaller.`);
+  for (const t of res.route.notes) add('low', t);
+  if (res.stalled) add('hit', 'The wind is too strong to make headway on part of the route');
+  const steep = (kind) => res.per.map((p, i) => (p.steep === kind ? i + 1 : 0)).filter(Boolean).join(', ');
+  if (steep('climb')) add('low', `Climb steeper than ${opt.climb}° on the way to: ${steep('climb')}`);
+  if (steep('descent')) add('low', 'Steep descent on the way to: ' + steep('descent'));
+  if (opt.endure > 0) {
+    const used = res.time / (opt.endure * 60);
+    if (used > 1) add('hit', `The flight takes ${fmtT(res.time)}, longer than the battery's ${opt.endure} min`);
+    else if (used > 0.75) add('low', `The flight uses ${Math.round(used * 100)}% of the battery: less than a quarter in reserve`);
+  }
+  plan.wps.forEach((w, i) => {
+    if (kindOf(w) !== 'approach') return;
+    const g = groundAt(w.lat, w.lon);
+    if (g != null && res.homeElev != null && Math.abs(g - res.homeElev) > 3) add('hit', `The landing point of ${i + 1} is ${fmtH(Math.abs(g - res.homeElev))} ${g > res.homeElev ? 'above' : 'below'} the launch point; the circuit expects them level`);
+  });
+  for (const a of airHits) add(a.level, a.text);
+  const first = res.route.items.find((m) => m.action !== 'JUMP' && m.action !== 'RTH');
+  if (first && metres(plan.home, first) > 100) add('note', `The first waypoint is ${fmtD(metres(plan.home, first))} from launch. INAV only arms if nav_wp_max_safe_distance allows that (default 100 m).`);
+  if (plan.wps.some((w) => kindOf(w) === 'orbit') || res.route.circles) add('note', `Circles are drawn at ${fmtH(opt.loiter)} radius. Match it to nav_fw_loiter_radius on the aircraft.`);
+  if (plan.smooth && res.route.items.length) add('note', 'Turns are rounded with extra waypoints, so leave nav_fw_wp_turn_smoothing OFF.');
+  if (plan.wps.some((w) => kindOf(w) === 'approach')) add('note', 'What LAND does depends on the flight controller setup. Test it high up and be ready to take over.');
+  return out.sort((a, b) => ['hit', 'low', 'note'].indexOf(a[0]) - ['hit', 'low', 'note'].indexOf(b[0]));
+}
+
 function drawList() {
-  const d = (m) => dist(m).join(' '), len = (m) => (m == null ? '–' : Math.round(CV.len(m)) + ' ' + UN.len());
-  const count = (s) => res.legs.filter((l) => l.status === s).length;
+  const list = checks(), bad = list.filter((c) => c[0] !== 'note');
   let verdict = 'Add a launch point and waypoints', cls = '';
   if (res.legs.length) {
-    if (count('hit')) { verdict = 'Route hits the ground'; cls = 'hit'; }
-    else if (count('low')) { verdict = 'Route passes closer than ' + len(opt.clear) + ' to the ground'; cls = 'low'; }
+    if (bad.some((c) => c[0] === 'hit')) { verdict = 'Do not fly: see the flight check'; cls = 'hit'; }
     else if (res.unknown) { verdict = DEM.busy ? 'Checking terrain…' : 'Terrain not fully checked'; cls = 'unknown'; }
-    else { verdict = 'Route clears the ground'; cls = 'ok'; }
+    else if (bad.length) { verdict = bad.length + (bad.length === 1 ? ' thing to check' : ' things to check'); cls = 'low'; }
+    else { verdict = 'Route checks out'; cls = 'ok'; }
   }
   $('planverdict').textContent = verdict; $('planverdict').className = 'chip ' + cls;
-  const secs = opt.speed > 0 ? res.length / opt.speed : 0;
-  $('plansum').textContent = res.legs.length ? `${d(res.length)} · about ${Math.floor(secs / 60)} min ${Math.round(secs % 60)} s · lowest clearance ${len(res.minClear)}` : '';
+  const n = res.route.items.length, batt = opt.endure > 0 ? ` · ${Math.round(res.time / (opt.endure * 60) * 100)}% battery` : '';
+  $('plansum').textContent = res.legs.length ? `${fmtD(res.length)} · ${fmtT(res.time)}${res.route.laps === 0 ? ' per lap' : ''}${batt} · lowest ${fmtH(res.minClear)} · ${n}/${MAX_WPS} INAV waypoints` : '';
+  setHTML($('planchecks'), list.length ? list.map(([l, t]) => `<li class="${l}">${esc(t)}</li>`).join('') : `<li class="note">${res.legs.length ? 'Nothing to report.' : 'Appears once there is a route.'}</li>`);
+  drawItem();
   if (document.activeElement?.tagName === 'INPUT' && $('planrows').contains(document.activeElement)) return; // do not rebuild a box the pilot is typing in
+  setHTML($('planrows'), rows(true) || '<tr><td colspan="9" class="mute">Click the map or the 3D view. The first click sets the launch point; each one after that adds a waypoint. Pick a pattern under “Click adds” to place one.</td></tr>');
+}
+// The flight log, on screen (with boxes and buttons) and on paper (without).
+function rows(edit) {
   let h = '';
-  if (plan.home) h += `<tr data-i="-2" class="${sel === -2 ? 'sel' : ''}"><td><b>H</b></td><td>Launch</td><td>–</td><td>–</td><td>–</td><td></td><td><button data-a="del" title="Remove the launch point">✕</button></td></tr>`;
+  const cell = (leg) => (leg ? deg(leg.bearing) + (opt.wind > 0 ? ' / ' + deg(leg.heading) : '') : '–');
+  if (plan.home) h += `<tr data-i="-2" class="${sel === -2 ? 'sel' : ''}"><td><b>H</b></td><td>Launch</td><td>–</td><td>–</td><td>–</td><td>–</td><td>0:00</td><td></td><td>${edit ? '<button data-a="del" title="Remove the launch point">✕</button>' : ''}</td></tr>`;
   plan.wps.forEach((w, i) => {
-    const leg = res.legs[i], g = groundAt(w.lat, w.lon), c = g == null || res.homeElev == null ? null : res.homeElev + w.alt - g;
-    h += `<tr data-i="${i}" class="${sel === i ? 'sel' : ''}"><td><b>${i + 1}</b></td><td><input type="number" step="10" value="${Math.round(CV.len(w.alt))}" aria-label="Height of waypoint ${i + 1}"></td>` +
-      `<td>${len(c)}</td><td>${leg ? d(leg.len) : '–'}</td><td>${leg ? Math.round(leg.bearing) % 360 + '°' : '–'}</td><td>${leg ? `<span class="pill ${leg.status}">${LABEL[leg.status]}</span>` : ''}</td>` +
-      `<td><button data-a="ins" title="Insert a waypoint before this one">+</button><button data-a="up" title="Fly earlier"${i ? '' : ' disabled'}>↑</button><button data-a="down" title="Fly later"${i < plan.wps.length - 1 ? '' : ' disabled'}>↓</button><button data-a="del" title="Delete">✕</button></td></tr>`;
+    const p = res.per[i], kind = kindOf(w), g = groundAt(w.lat, w.lon);
+    const clear = kind === 'wp' || kind === 'over' ? (g == null || res.homeElev == null ? null : res.homeElev + w.alt - g) : p?.min;
+    const height = edit ? `<input type="number" step="10" value="${Math.round(CV.len(w.alt))}" aria-label="Height of item ${i + 1}">` : fmtH(w.alt);
+    h += `<tr data-i="${i}" class="${sel === i ? 'sel' : ''}"><td><b>${i + 1}</b></td><td>${KINDS[kind].tag || 'Waypoint'}</td><td>${height}</td><td>${fmtH(clear)}</td><td>${p ? fmtD(p.len) : '–'}</td><td>${cell(p?.in)}</td><td>${p ? fmtT(p.eta) : '–'}</td>` +
+      `<td>${p?.in ? `<span class="pill ${p.status}">${LABEL[p.status]}</span>` : ''}</td>` +
+      `<td>${edit ? `<button data-a="ins" title="Insert a waypoint before this one">+</button><button data-a="up" title="Fly earlier"${i ? '' : ' disabled'}>↑</button><button data-a="down" title="Fly later"${i < plan.wps.length - 1 ? '' : ' disabled'}>↓</button><button data-a="del" title="Delete">✕</button>` : ''}</td></tr>`;
   });
-  if (res.legs.length && plan.rth) { const l = res.legs.at(-1); h += `<tr><td>↩</td><td>Return</td><td>–</td><td>${d(l.len)}</td><td>${Math.round(l.bearing) % 360}°</td><td><span class="pill ${l.status}">${LABEL[l.status]}</span></td><td></td></tr>`; }
-  setHTML($('planrows'), h || '<tr><td colspan="7" class="mute">Click the map or the 3D view. The first click sets the launch point; each one after that adds a waypoint.</td></tr>');
+  const home = res.legs.find((l) => l.to === -1);
+  if (home) h += `<tr><td>↩</td><td>${plan.land ? 'Return and land' : 'Return'}</td><td>–</td><td>–</td><td>${fmtD(home.len)}</td><td>${cell(home)}</td><td>${fmtT(res.time)}</td><td><span class="pill ${home.status}">${LABEL[home.status]}</span></td><td></td></tr>`;
+  return h;
+}
+
+// The settings of whatever is selected.
+function drawItem() {
+  const box = $('planitem'), w = sel >= 0 ? plan.wps[sel] : null;
+  if (box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
+  if (!w) return setHTML(box, '<span class="mute">Select a waypoint or pattern to change it.</span>');
+  const kind = kindOf(w);
+  let h = `<b>${sel + 1}</b> <label>Type <select data-f="kind">${Object.entries(KINDS).map(([k, v]) => `<option value="${k}"${k === kind ? ' selected' : ''}>${v.name}</option>`).join('')}</select></label>` +
+    `<label>${kind === 'approach' ? 'Circuit height' : 'Height'} <input type="number" data-f="alt" step="10" value="${Math.round(CV.len(w.alt))}"> ${UN.len()}</label>`;
+  for (const [n, f] of Object.entries(KINDS[kind].fields)) {
+    const v = field(w, n);
+    if (f.type === 'side') h += `<label>${f.label} <select data-f="${n}"><option value="1"${v === 1 ? ' selected' : ''}>Right</option><option value="-1"${v === -1 ? ' selected' : ''}>Left</option></select></label>`;
+    else h += `<label>${f.label} <input type="number" data-f="${n}" step="${f.type === 'len' ? 10 : 1}" value="${Math.round(f.type === 'len' ? CV.len(v) : v)}"> ${f.type === 'len' ? UN.len() : f.type === 'deg' ? '° true' : f.type === 'sec' ? 's' : ''}</label>`;
+  }
+  setHTML(box, h);
+}
+function editItem(e) {
+  const w = plan.wps[sel], n = e.target.dataset.f;
+  if (!w || !n) return;
+  const value = e.target.value, v = +value;
+  e.target.blur();
+  $('planitem')._h = null; // redraw even if the limits bring the box back to what it showed before
+  if (value === '' || (n !== 'kind' && !Number.isFinite(v))) return changed();
+  remember();
+  if (n === 'kind') {
+    if (value === 'approach' && sel !== plan.wps.length - 1) return say('A landing circuit has to be the last item');
+    const next = C.clean({ lat: w.lat, lon: w.lon, alt: w.alt, kind: value });
+    if ('course' in next) next.course = Math.round(bearing(sel ? plan.wps[sel - 1] : plan.home || w, w)) % 360;
+    plan.wps[sel] = next;
+  } else if (n === 'alt') setAlt(sel, unlen(v));
+  else {
+    const f = KINDS[kindOf(w)].fields[n];
+    w[n] = f.type === 'len' ? Math.round(unlen(v)) : v; w[n] = field(w, n); // kept inside its limits
+  }
+  changed();
+}
+
+// ---- Airspace along the route, from the hub (the same data as the Map tab) ----
+let airKey = '', airFeatures = [], airHits = [], airTimer = null, airError = '';
+function wantAirspace() {
+  const pts = res.legs.flatMap((l) => [l.a, l.b]);
+  if (!pts.length) { airKey = ''; airFeatures = []; airError = ''; return; }
+  const lats = pts.map((p) => p.lat), lons = pts.map((p) => p.lon), round = (v, f) => (f(v * 50) / 50).toFixed(2);
+  const q = `layers=controlled,special,tfr,uasfm,local&w=${round(Math.min(...lons), Math.floor)}&s=${round(Math.min(...lats), Math.floor)}&e=${round(Math.max(...lons), Math.ceil)}&n=${round(Math.max(...lats), Math.ceil)}`;
+  if (q === airKey) return;
+  airKey = q; airFeatures = []; airError = 'Checking airspace…';
+  clearTimeout(airTimer);
+  airTimer = setTimeout(async () => {
+    const r = await hub('/airspace?' + q);
+    if (q !== airKey) return;
+    if (!r.layers) airError = 'Airspace could not be checked';
+    else {
+      airFeatures = Object.values(r.layers).flatMap((l) => l.features || []);
+      const layers = Object.values(r.layers);
+      airError = layers.some((l) => l.skipped) ? 'The route is too long for the airspace check' : layers.some((l) => l.error && !l.features?.length) ? 'Some airspace data could not be loaded' : '';
+    }
+    dirtyAll = true;
+  }, 1200);
+}
+function checkAirspace() {
+  wantAirspace();
+  airHits = [];
+  if (!res.legs.length) return;
+  const ceilings = [];
+  for (const hit of C.crosses(airFeatures, res.legs)) {
+    const p = hit.props, feature = airFeatures.find((f) => f.properties === p);
+    if (p.kind === 'uasfm') { if (hit.highest != null && hit.highest * 3.28084 > p.ceilingFt + 1) ceilings.push({ ft: p.ceilingFt, feature }); continue; }
+    airHits.push({ level: ['prohibited', 'restricted', 'tfr', 'nsuas', 'nda'].includes(p.kind) ? 'hit' : 'low', text: `Route passes through ${p.name} (${asRange(p)})`, feature });
+  }
+  if (ceilings.length) { const low = Math.min(...ceilings.map((c) => c.ft)); airHits.push({ level: 'low', text: `Above the FAA drone ceiling (as low as ${low} ft) in ${ceilings.length} grid square${ceilings.length === 1 ? '' : 's'}`, feature: ceilings[0].feature }); }
+  airHits = airHits.slice(0, 12);
+  if (airError) airHits.push({ level: 'note', text: airError });
+  else airHits.push({ level: 'note', text: 'Airspace is advisory: check official sources and NOTAMs before flying.' });
+}
+
+// ---- Tools ----
+function tool(name) {
+  if (!plan.wps.length) return say('Add a waypoint first');
+  const before = snapshot();
+  if (name === 'reverse') { C.reverse(plan); const i = plan.wps.findIndex((w) => kindOf(w) === 'approach'); if (i >= 0) plan.wps.push(...plan.wps.splice(i, 1)); say('Route reversed'); }
+  else if (name === 'raise') {
+    const n = C.fixHeights(plan, groundAt, opt.clear, sums());
+    if (n < 0) return say('The ground under the route is not all loaded yet. Try again in a moment.', 6000);
+    say(n ? `Raised ${n} item${n === 1 ? '' : 's'} to stay ${fmtH(opt.clear)} above the ground` : 'Nothing needed raising');
+  } else if (name === 'follow') {
+    const g0 = plan.home && groundAt(plan.home.lat, plan.home.lon);
+    if (g0 == null || plan.wps.some((w) => groundAt(w.lat, w.lon) == null)) return say('The ground under the route is not all loaded yet. Try again in a moment.', 6000);
+    for (const w of plan.wps) if (kindOf(w) !== 'approach') w.alt = Math.round(clamp(groundAt(w.lat, w.lon) - g0 + opt.alt, -100, 6000));
+    C.fixHeights(plan, groundAt, opt.clear, sums());
+    say(`Heights set ${fmtH(opt.alt)} above the ground, and raised where a leg needed it`, 6000);
+  } else if (name === 'level') { for (const w of plan.wps) w.alt = Math.round(opt.alt); say(`Every height set to ${fmtH(opt.alt)}`); }
+  else if (name === 'print') return printLog();
+  remember(before); sel = -1; changed();
+}
+function printLog() {
+  const wind = opt.wind > 0 ? `Wind ${deg(opt.windFrom)} at ${Math.round(CV.spd(opt.wind))} ${UN.spd()}. Course / heading to steer.` : 'No wind entered.';
+  $('navlog').innerHTML = `<h1>${esc($('planname').value.trim() || 'Flight plan')}</h1><p>${esc($('plansum').textContent)}<br>${new Date().toLocaleString()} · Cruise ${Math.round(CV.spd(opt.speed))} ${UN.spd()} · ${wind}` +
+    `${plan.home ? '<br>Launch ' + plan.home.lat.toFixed(6) + ', ' + plan.home.lon.toFixed(6) : ''}${res.route.laps !== 1 ? '<br>Laps: ' + (res.route.laps || 'until taken over') : ''}</p>` +
+    `<table><thead><tr><th>#</th><th>Item</th><th>Height</th><th>Above ground</th><th>Distance</th><th>Course${opt.wind > 0 ? ' / heading' : ''}</th><th>Time</th><th>Check</th><th></th></tr></thead><tbody>${rows(false)}</tbody></table>` +
+    `<h2>Flight check</h2><ul>${checks().map(([, t]) => `<li>${esc(t)}</li>`).join('')}</ul>`;
+  document.body.classList.add('printlog'); window.print();
 }
 
 // ---- Buttons, pointer handling and the frame loop ----
 function syncControls() {
   const set = (id, v) => { if (document.activeElement !== $(id)) $(id).value = v; };
   set('planalt', Math.round(CV.len(opt.alt))); set('planmin', Math.round(CV.len(opt.clear))); set('planspd', Math.round(CV.spd(opt.speed)));
+  set('planbank', opt.bank); set('planloiter', Math.round(CV.len(opt.loiter))); set('planclimb', opt.climb); set('planwdir', Math.round(opt.windFrom)); set('planwspd', Math.round(CV.spd(opt.wind))); set('planendure', opt.endure || '');
+  set('planadd', adding); set('planend', !plan.rth ? 'circle' : plan.land ? 'land' : 'home'); set('planlaps', plan.laps === 0 ? '' : plan.laps);
+  $('planend').disabled = plan.wps.some((w) => kindOf(w) === 'approach');
+  $('plansmooth').textContent = 'Smooth turns: ' + (plan.smooth ? 'On' : 'Off'); $('plansmooth').classList.toggle('on', plan.smooth);
   for (const e of document.querySelectorAll('.planlen')) e.textContent = UN.len();
-  $('planspdu').textContent = UN.spd();
-  $('planrth').checked = plan.rth;
+  for (const e of document.querySelectorAll('.planspdu')) e.textContent = UN.spd();
   $('planimg').textContent = opt.img === 'sat' ? 'Imagery: Satellite' : 'Imagery: Map';
   $('plandrag').textContent = opt.drag === 'move' ? 'Drag moves: Position' : 'Drag moves: Height';
   $('planundo').disabled = !undo.length;
@@ -538,26 +639,47 @@ function syncControls() {
 
 function initControls() {
   const num = (id, f) => { $(id).onchange = () => { const v = +$(id).value; if ($(id).value !== '' && Number.isFinite(v)) f(v); $(id).blur(); changed(); }; };
-  const unlen = (v) => (imp() ? v / 3.28084 : v);
   $('planname').value = doc.name;
   $('planname').addEventListener('keydown', (e) => { if (e.key === 'Enter') savePlan(); });
   $('plansave').onclick = savePlan; $('planopen').onclick = openPlan; $('plandel').onclick = deletePlan; $('plannew').onclick = newPlan;
   window.addEventListener('hubplans', refreshSaved);
   num('planalt', (v) => { opt.alt = clamp(unlen(v), 5, 6000); });
   num('planmin', (v) => { opt.clear = clamp(unlen(v), 0, 1000); });
-  num('planspd', (v) => { opt.speed = clamp(imp() ? v / 2.23694 : v / 3.6, 1, 150); });
-  $('planrth').onchange = () => { remember(); plan.rth = $('planrth').checked; changed(); };
+  num('planspd', (v) => { opt.speed = clamp(unspd(v), 1, 150); });
+  num('planbank', (v) => { opt.bank = clamp(v, 5, 60); });
+  num('planloiter', (v) => { opt.loiter = clamp(unlen(v), 20, 1000); });
+  num('planclimb', (v) => { opt.climb = clamp(v, 3, 60); });
+  num('planwdir', (v) => { opt.windFrom = ((v % 360) + 360) % 360; });
+  num('planwspd', (v) => { opt.wind = clamp(unspd(v), 0, 100); });
+  $('planendure').onchange = () => { opt.endure = clamp(Math.round(+$('planendure').value) || 0, 0, 1000); $('planendure').blur(); changed(); };
+  $('planadd').innerHTML = Object.entries(KINDS).map(([k, v]) => `<option value="${k}">${v.name}</option>`).join('');
+  $('planadd').onchange = () => { adding = $('planadd').value; $('planadd').blur(); if (adding !== 'wp') say(plan.home ? `Click where the ${KINDS[adding].name.toLowerCase()} goes` : 'Click to set the launch point first', 5000); changed(); };
+  $('planend').onchange = () => { remember(); const v = $('planend').value; plan.rth = v !== 'circle'; plan.land = v === 'land'; $('planend').blur(); changed(); };
+  $('planlaps').onchange = () => { remember(); const v = $('planlaps').value; plan.laps = v === '' || +v <= 0 ? 0 : clamp(Math.round(+v), 1, 100); $('planlaps').blur(); changed(); };
+  $('plansmooth').onclick = () => { remember(); plan.smooth = !plan.smooth; changed(); };
+  $('plantool').onchange = () => { const v = $('plantool').value; $('plantool').value = ''; $('plantool').blur(); tool(v); };
+  $('planitem').addEventListener('change', editItem);
+  $('planitem').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
+  window.addEventListener('afterprint', () => document.body.classList.remove('printlog'));
+  window.addEventListener('keydown', (e) => { if (view === 'plan' && (e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName)) { e.preventDefault(); $('planundo').click(); } });
   $('planimg').onclick = () => { opt.img = opt.img === 'sat' ? 'map' : 'sat'; changed(); };
   $('plandrag').onclick = () => { opt.drag = opt.drag === 'move' ? 'alt' : 'move'; changed(); };
   $('planfit').onclick = frameRoute;
   $('plantop').onclick = () => { cam.yaw = 0; cam.pit = cam.pit > 1.4 ? 0.75 : 1.5; dirty3d = true; };
   $('planundo').onclick = () => { const s = undo.pop(); if (!s) return; Object.assign(plan, JSON.parse(s)); sel = -1; changed(); };
-  $('planclear').onclick = () => { if (!(plan.home || plan.wps.length) || !confirm('Delete the whole route?')) return; remember(); plan.home = null; plan.wps = []; sel = -1; changed(); };
+  $('planclear').onclick = () => { if (!(plan.home || plan.wps.length) || !confirm('Delete the whole route?')) return; remember(); plan.home = null; plan.wps = []; plan.laps = 1; sel = -1; changed(); };
   $('planhere').onclick = () => { if (!Home) return; remember(); plan.home = { lat: Home.lat, lon: Home.lon }; sel = -2; frameRoute(); changed(); };
   $('planexp').onclick = () => {
     if (!plan.wps.length) return say('Add a waypoint first');
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([toMission(plan)], { type: 'application/xml' }));
-    a.download = 'route.mission'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    res = C.analyse(plan, groundAt, opt.clear, 30, sums());
+    const n = res.route.items.length;
+    if (n > MAX_WPS) return say(`Not exported: this needs ${n} waypoints and INAV holds ${MAX_WPS}. Turn off Smooth turns or make the patterns smaller.`, 9000);
+    const bad = checks().filter((c) => c[0] === 'hit');
+    if (bad.length && !confirm('This route has serious problems:\n\n' + bad.map((c) => '• ' + c[1]).join('\n') + '\n\nExport it anyway?')) return;
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([C.toMission(plan, sums())], { type: 'application/xml' }));
+    a.download = ($('planname').value.trim().replace(/[^\w\- ]+/g, '').replace(/\s+/g, '-').slice(0, 40) || 'route') + '.mission';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    say(`INAV mission exported (${n} waypoints). Load it in INAV Configurator or mwp.`, 6000);
   };
   $('planimp').onclick = () => $('planfile').click();
   $('planfile').onchange = async () => {
@@ -565,11 +687,11 @@ function initControls() {
     if (!file) return;
     try {
       if (file.size > 1e6) throw new Error('That file is too large to be a mission.');
-      const { plan: p, skipped } = fromMission(await file.text());
+      const { plan: p, skipped } = C.fromMission(await file.text());
       remember();
       const home = p.home || plan.home;
       Object.assign(plan, p, { home: home || { lat: p.wps[0].lat, lon: p.wps[0].lon } });
-      sel = -1; res = analyse(plan, groundAt, opt.clear); frameRoute(); changed();
+      sel = -1; res = C.analyse(plan, groundAt, opt.clear, 30, sums()); frameRoute(); changed();
       const notes = [];
       if (!p.home) notes.push(home ? 'The file has no launch point, so yours was kept' : 'The file has no launch point, so it was put at waypoint 1: drag H to where you will take off');
       if (skipped.length) notes.push('Not supported: ' + [...new Set(skipped)].join(', '));
@@ -583,10 +705,10 @@ function initControls() {
     if (a === 'del') removePoint(i);
     else if (a === 'up' || a === 'down') { const j = i + (a === 'up' ? -1 : 1); remember(); [plan.wps[i], plan.wps[j]] = [plan.wps[j], plan.wps[i]]; sel = j; changed(); }
     else if (a === 'ins') {
-      if (plan.wps.length >= MAX_WPS) return say('INAV missions hold at most ' + MAX_WPS + ' waypoints');
+      if (plan.wps.length >= MAX_WPS) return say('A plan holds at most ' + MAX_WPS + ' items');
       const w = plan.wps[i], p = i ? plan.wps[i - 1] : plan.home || w;
       remember(); plan.wps.splice(i, 0, { lat: (p.lat + w.lat) / 2, lon: (p.lon + w.lon) / 2, alt: i ? Math.round((p.alt + w.alt) / 2) : w.alt }); sel = i; changed();
-    } else if (e.target.tagName !== 'INPUT') { sel = i; dirtyAll = true; }
+    } else if (e.target.tagName !== 'INPUT') { sel = i; document.activeElement?.blur?.(); dirtyAll = true; }
   });
   $('planrows').addEventListener('change', (e) => {
     const i = +e.target.closest('tr').dataset.i, v = +e.target.value;
@@ -630,9 +752,9 @@ function initControls() {
     else if (drag.kind === 'pan') pan(dx, dy);
     else {
       const p = pointOf(drag.i);
-      if (drag.i !== -2 && (opt.drag === 'alt') !== e.shiftKey) { const [wx, wz] = toW(p.lat, p.lon), c = camSpace([wx, wpY(p), wz]); if (c[2] > 1) setAlt(drag.i, p.alt - dy * 2 * c[2] * Math.tan(FOV / 2) / wsize()[1] / Math.max(0.3, Math.cos(cam.pit))); }
+      if (drag.i !== -2 && (opt.drag === 'alt') !== e.shiftKey) { const [wx, wz] = toW(p.lat, p.lon), c = camSpace([wx, markY(p), wz]); if (c[2] > 1) setAlt(drag.i, p.alt - dy * 2 * c[2] * Math.tan(FOV / 2) / wsize()[1] / Math.max(0.3, Math.cos(cam.pit))); }
       else {
-        const hit = drag.i === -2 ? pickGround(x + drag.dx, y + drag.dy) : pickPlane(x + drag.dx, y + drag.dy, wpY(p));
+        const hit = drag.i === -2 ? pickGround(x + drag.dx, y + drag.dy) : pickPlane(x + drag.dx, y + drag.dy, markY(p));
         if (hit) { const q = toLL(...hit); if (Math.abs(q.lat) <= 85) { p.lat = q.lat; p.lon = q.lon; changed(); } }
       }
     }
@@ -682,7 +804,7 @@ function frame(now) {
   if (DEM.ver !== demSeen && now - lastDem > 200) { demSeen = DEM.ver; lastDem = now; dirtyAll = true; }
   if (dirtyAll) {
     dirtyAll = false; dirty3d = true;
-    res = analyse(plan, groundAt, opt.clear);
+    res = C.analyse(plan, groundAt, opt.clear, 30, sums()); checkAirspace();
     syncControls(); drawState(); drawList(); drawProfile(); if (profDrag == null) mapRefresh();
   }
   wantDem();

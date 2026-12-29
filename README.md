@@ -419,21 +419,58 @@ a fraction of a second. INAV's default is only two reports a second over the rad
 
 ## Planning a route
 
-The **Plan** tab lays out waypoints on the real terrain, in 3D and on a flat map side by side.
+The **Plan** tab lays out routes on the real terrain, in 3D and on a flat map side by side, and exports them as INAV
+autopilot missions.
 
 - **Add:** click either view. The first click sets the launch point (H); each one after that adds a waypoint.
-- **Move:** drag a waypoint in either view. For height, drag its dot in the side view, type it in the list, or
+- **Move:** drag a waypoint or pattern in either view. For height, drag its dot in the side view, type it, or
   Shift-drag it in 3D (on a touch screen, switch *Drag moves* to *Height*).
 - **Look around:** drag to turn, right-drag or two fingers to slide, scroll or pinch to zoom.
-- **Check:** each leg turns amber if it passes closer to the ground than your limit (30 m to start with) and red if it
-  runs into it. It checks terrain only, not trees, buildings, wires or airspace.
+- **Change:** select an item to set its type and settings under the map. Ctrl+Z undoes.
 - **Save:** name the route and press *Save to hub*. It is stored as a file on the hub computer, in the `plans` folder
-  of the hub's saved data, so every laptop and phone on the hub can open it. *Unsaved changes* shows when the screen
-  differs from the saved copy, and the hub asks before one screen replaces another's newer version.
-- **Export / Import:** INAV `.mission` files that INAV Configurator loads. Nothing is sent to the aircraft.
+  of the hub's saved data, so every laptop and phone on the hub can open it.
 
-Heights are above the launch point. The climb to waypoint 1 is drawn as a straight line, and the return leg holds the
-last waypoint's height; what the aircraft really does on the way home follows your INAV return-to-home settings.
+### Patterns
+
+Choose one under **Click adds**, then click where it goes.
+
+| Pattern | What it flies |
+| --- | --- |
+| Fly-over waypoint | A waypoint that smoothed turns do not cut short |
+| Timed circle | Circles the point for a set time (INAV `POSHOLD_TIME`) |
+| Holding pattern | A racetrack: inbound course, leg length, width, left or right turns, number of laps |
+| Survey grid | Parallel tracks over a rectangle, for mapping |
+| Expanding square search | The search and rescue pattern that spirals out from a point |
+| Sector search | Three triangles through a point |
+| Landing circuit | Downwind, base and final to a `LAND` item. Lands into the wind if you have entered one |
+
+### Flight tools
+
+- **Smooth turns** rounds each corner with extra waypoints, sized from your airspeed and bank angle, as an airliner's
+  navigator does. Leave INAV's own `nav_fw_wp_turn_smoothing` off when using it.
+- **At the end** return, return and land, or circle the last point. **Laps** repeats the whole route (empty: until you
+  take over).
+- **Flight settings** take wind and battery life: the log then shows the heading to steer, the time to each point and
+  the share of the battery used.
+- **Tools** raise the route to clear terrain, follow the terrain at one height, reverse it, or print a flight log.
+- **Flight check** lists what to look at before flying: ground clearance, steep climbs, wind, battery, the INAV
+  120-waypoint limit, FAA airspace and drone ceilings along the route, and INAV settings that must match.
+
+### Into INAV
+
+*Export mission* writes a `.mission` file. Load it in INAV Configurator's *Mission Control* (or mwp) and save it to the
+flight controller: **the hub never sends anything to the aircraft**. Look the mission over there before flying it.
+
+- INAV arms only if the first waypoint is within `nav_wp_max_safe_distance` of home (100 m by default).
+- Set *Circle radius* here to match `nav_fw_loiter_radius`, so circles are checked where they are really flown.
+- INAV has no holding pattern or turn smoothing in a mission file, so the planner builds them from waypoints and
+  `JUMP` items. A file exported here reopens with its patterns; if it was edited elsewhere, it opens as waypoints.
+- How `LAND` behaves depends on the flight controller's setup, and the circuit assumes the landing point is level with
+  the launch point. Try it high up first.
+
+Heights are above the launch point. The terrain check does not see trees, buildings or wires, and the airspace check
+is advisory. Legs are drawn as straight lines; wind, turning circles and return-to-home settings change what the
+aircraft really does.
 
 ## Airspace
 

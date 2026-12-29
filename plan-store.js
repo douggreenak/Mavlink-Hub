@@ -3,6 +3,7 @@
 // and they outlive browsers, restarts and updates. The file name comes from a hash of the plan's name, never
 // from the text itself, so no name can reach outside the folder.
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
+const { clean, lapsOf } = require('./plan-core.js');
 
 const MAX_PLANS = 500, MAX_WPS = 120, ID = /^[a-f0-9]{16}$/;
 const fail = (status, error, extra) => ({ status, body: { error, ...extra } });
@@ -39,7 +40,8 @@ function createPlanStore(dir) {
       if (old && o.overwrite !== true && o.base !== old.updated) return fail(409, 'A plan with that name is already saved', { updated: old.updated, name: old.name });
       if (!old && ids().length >= MAX_PLANS) return fail(409, 'The hub already holds ' + MAX_PLANS + ' plans. Delete some first.');
       const plan = { name, updated: Math.max(Date.now(), (old?.updated || 0) + 1), rth: !!rth,
-        home: home && { lat: home.lat, lon: home.lon }, wps: wps.map((w) => ({ lat: w.lat, lon: w.lon, alt: w.alt })) };
+        land: !!o.land, laps: o.laps === 0 ? 0 : lapsOf(o), smooth: !!o.smooth,
+        home: home && { lat: home.lat, lon: home.lon }, wps: wps.map(clean) };   // only the settings each kind of item really has
       try { // written beside, then renamed, so a power cut cannot leave half a plan where a good one was
         fs.mkdirSync(dir, { recursive: true });
         const tmp = file(id) + '.tmp';

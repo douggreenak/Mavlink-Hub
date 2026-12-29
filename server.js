@@ -532,6 +532,8 @@ function route(req, res) {
       if (r.status === 200) broadcast('event: plans\ndata: {}\n\n');
       res.writeHead(r.status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(r.body));
     });
+  } else if (url === '/plan-core.js') {
+    sendStatic(req, res, path.join(__dirname, 'plan-core.js'), 'text/javascript; charset=utf-8', 'no-cache');
   } else if (url === '/plan.js') {
     sendStatic(req, res, path.join(__dirname, 'plan.js'), 'text/javascript; charset=utf-8', 'no-cache');
   } else if (url === '/' || url === '/index.html') {

@@ -1,8 +1,8 @@
 'use strict';
-// The Plan tab's route logic: terrain clearance along the legs, and INAV mission files in and out.
+// The planner's sums: what each item flies, terrain clearance, wind and time, and INAV mission files in and out.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const P = require('../plan.js');
+const P = require('../plan-core.js');
 
 const home = { lat: 64.8, lon: -147.7 };
 const north = (m, alt) => ({ lat: home.lat + m / 111320, lon: home.lon, alt });
@@ -10,16 +10,17 @@ const flat = () => 100;
 // a 200 m ridge between 900 and 1100 m north of the launch point
 const ridge = (lat) => { const d = (lat - home.lat) * 111320; return d > 900 && d < 1100 ? 300 : 100; };
 
-test('the legs run from the launch point through the waypoints and back, holding height on the way home', () => {
-  const legs = P.legsOf({ home, wps: [north(500, 80), north(1500, 120)], rth: true });
-  assert.deepEqual(legs.map((l) => [l.a.alt, l.b.alt, l.to]), [[0, 80, 0], [80, 120, 1], [120, 120, -1]]);
-  assert.equal(P.legsOf({ home: null, wps: [north(500, 80)] }).length, 0);
+const legs = (plan) => P.compile(plan).path;
+
+test('the track runs from the launch point through the waypoints and back, holding height on the way home', () => {
+  assert.deepEqual(legs({ home, wps: [north(500, 80), north(1500, 120)], rth: true }).map((l) => [l.a.alt, l.b.alt, l.to]), [[0, 80, 0], [80, 120, 1], [120, 120, -1]]);
+  assert.equal(legs({ home: null, wps: [north(500, 80)] }).length, 0);
 });
 
 test('the climb from the launch point is not reported as too low, unless the ground rises into it', () => {
   const r = P.analyse({ home, wps: [north(1000, 100)], rth: false }, flat, 30);
   assert.equal(r.legs[0].status, 'ok');
-  assert.ok(Math.abs(r.length - 1000) < 1);
+  assert.ok(Math.abs(r.length - 1000) < 1, 'the closing circle is checked but adds no distance');
   const rise = (lat) => ((lat - home.lat) * 111320 > 100 ? 110 : 100); // 10 m higher than the launch point
   assert.equal(P.analyse({ home, wps: [north(1000, 100)] }, rise, 30).legs[0].status, 'low');
   assert.equal(P.analyse({ home, wps: [north(1000, 10)] }, flat, 30).legs[0].status, 'low', 'a waypoint set too low is still flagged');
@@ -27,7 +28,7 @@ test('the climb from the launch point is not reported as too low, unless the gro
 
 test('a ridge in the way is found between waypoints, not only at them', () => {
   const plan = { home, wps: [north(500, 150), north(1500, 150)], rth: false };
-  assert.deepEqual(P.analyse(plan, ridge, 30).legs.map((l) => l.status), ['ok', 'hit']);
+  assert.deepEqual(P.analyse(plan, ridge, 30).legs.filter((l) => !l.after).map((l) => l.status), ['ok', 'hit']);
   plan.wps.forEach((w) => (w.alt = 220));
   const low = P.analyse(plan, ridge, 30);
   assert.equal(low.legs[1].status, 'low');
@@ -63,5 +64,137 @@ test('files that cannot be shown faithfully are refused or reported', () => {
   assert.throws(() => P.fromMission(item('action="WAYPOINT" lat="abc" lon="-147" alt="50"')), /usable position/);
   assert.throws(() => P.fromMission('<mission></mission>'), /No waypoints/);
   const r = P.fromMission('<mission><missionitem action="WAYPOINT" lat="64" lon="-147" alt="50"/><missionitem action="JUMP" parameter1="1"/></mission>');
-  assert.deepEqual(r.skipped, ['JUMP']);
+  assert.match(r.skipped.join(), /^JUMP/);
+});
+
+// ---- patterns, turns, wind and tools ----
+const at = (m, e, alt = 100, extra = {}) => ({ ...P.offset(P.offset(home, 0, m), 90, e), alt, ...extra });
+// INAV's own arming check: not the first item, inside the list, not next to itself, and aimed at a place.
+const inavAccepts = (items) => items.every((m, i) => {
+  if (m.action !== 'JUMP') return true;
+  const t = m.p1 - 1;
+  return i > 0 && t >= 0 && t < items.length && !(t > i - 2 && t < i + 2) && m.p2 >= -1 && ['WAYPOINT', 'POSHOLD_TIME', 'LAND'].includes(items[t].action);
+});
+
+test('a holding pattern is a racetrack on the right side, repeated with a jump and left from the fix', () => {
+  const fix = at(2000, 0, 100, { kind: 'race', course: 0, leg: 600, width: 200, side: 1, laps: 3 });
+  const { items } = P.compile({ home, wps: [at(500, 0), fix, at(3000, 0)], rth: true });
+  assert.deepEqual(items.map((m) => m.action), ['WAYPOINT', 'WAYPOINT', 'WAYPOINT', 'WAYPOINT', 'WAYPOINT', 'WAYPOINT', 'WAYPOINT', 'JUMP', 'WAYPOINT', 'WAYPOINT', 'RTH']);
+  const jump = items[7];
+  assert.deepEqual([jump.p1, jump.p2], [2, 2], 'back to the fix, twice more');
+  assert.ok(inavAccepts(items));
+  const east = (m) => P.metres(home, { lat: home.lat, lon: m.lon });
+  assert.ok(east(items[3]) > 199 && items[3].lon > home.lon, 'right turns after a northbound inbound leg put the pattern to the east');
+  assert.ok(Math.abs(P.metres(items[3], items[4]) - 600) < 1, 'the outbound leg');
+  assert.ok(P.metres(items[8], fix) < 0.1);
+  const once = P.compile({ home, wps: [at(500, 0), { ...fix, laps: 1 }] }).items;
+  assert.ok(!once.some((m) => m.action === 'JUMP'));
+});
+
+test('every pattern compiles to points INAV will take', () => {
+  for (const kind of Object.keys(P.KINDS)) for (const side of [1, -1]) {
+    const plan = { home, wps: [at(500, 0), at(2000, 100, 100, { kind, side, course: 37 })], rth: true, laps: 3, smooth: true };
+    const { items, path } = P.compile(plan);
+    assert.ok(items.length && items.every((m) => Number.isFinite(m.lat) && Number.isFinite(m.lon) && Number.isFinite(m.alt) && Number.isInteger(m.p1) && Number.isInteger(m.p2)), kind);
+    assert.ok(path.every((l) => Number.isFinite(l.b.lat) && Number.isFinite(l.b.alt)), kind);
+    assert.ok(inavAccepts(items), kind);
+  }
+});
+
+test('search and survey patterns have the shape crews fly', () => {
+  const square = P.shape(at(0, 0, 100, { kind: 'square', spacing: 100, legs: 6 })).pts;
+  assert.deepEqual(square.slice(1).map((p, i) => Math.round(P.metres(square[i], p))), [100, 100, 200, 200, 300, 300]);
+  const sector = P.shape(at(0, 0, 100, { kind: 'sector', radius: 300 })).pts;
+  assert.equal(sector.length, 10);
+  for (const i of [3, 6, 9]) assert.ok(P.metres(sector[i], sector[0]) < 1, 'back through the datum');
+  for (let i = 1; i < sector.length; i++) assert.ok(Math.abs(P.metres(sector[i - 1], sector[i]) - 300) < 2);
+  const survey = P.shape(at(0, 0, 100, { kind: 'survey', len: 800, across: 500, spacing: 100 })).pts;
+  assert.equal(survey.length, 12);
+  assert.ok(P.metres(survey[1], survey[2]) < 101, 'tracks join end to end');
+});
+
+test('a landing circuit ends on LAND with nothing after it, turning the way it was asked', () => {
+  const plan = { home, wps: [at(500, 0), at(0, 0, 100, { kind: 'approach', course: 0, side: -1, width: 250, final: 400 })], rth: true, laps: 4 };
+  const { items, notes } = P.compile(plan);
+  assert.equal(items.at(-1).action, 'LAND'); assert.equal(items.at(-1).alt, 0);
+  assert.ok(!items.some((m) => m.action === 'RTH' || m.action === 'JUMP'));
+  assert.ok(items.at(-4).lon < home.lon, 'left-hand circuit landing northbound is to the west');
+  assert.deepEqual(notes, []);
+  assert.ok(P.compile({ home, wps: [plan.wps[1], plan.wps[0]] }).notes.length);
+  assert.equal(P.analyse(plan, flat, 30).legs.at(-1).status, 'ok', 'coming down to land is not reported as low');
+});
+
+test('smooth turns cut the corner by the turn radius and never more than the legs allow', () => {
+  const wps = [at(1000, 0), at(1000, 1000), at(0, 1000)];
+  const sharp = P.compile({ home, wps, rth: false }), round = P.compile({ home, wps, rth: false, smooth: true }, { speed: 18, bank: 35 });
+  assert.equal(sharp.items.length, 3);
+  assert.ok(round.items.length > 5);
+  assert.ok(Math.abs(round.radius - 18 * 18 / (9.81 * Math.tan(35 * Math.PI / 180))) < 0.01);
+  const corner = round.items.filter((m) => m.item === 0);
+  for (const m of corner) assert.ok(P.metres(m, wps[0]) <= round.radius + 1);
+  assert.ok(P.metres(corner[0], wps[0]) > 20);
+  assert.equal(P.compile({ home, wps: [{ ...wps[0], kind: 'over' }, wps[1]], smooth: true }).items[0].lat, wps[0].lat, 'a fly-over point is flown over');
+  assert.equal(P.flyBy(at(0, 0), at(30, 0), at(30, 30), 500)?.every((p) => P.metres(p, at(30, 0)) < 20) ?? true, true);
+  assert.equal(P.flyBy(at(0, 0), at(500, 0), at(1000, 20), 50), null, 'nearly straight needs no arc');
+});
+
+test('wind changes the heading and the time', () => {
+  const t = P.windTriangle(0, 20, 90, 10); // wind from the east, flying north
+  assert.ok(Math.abs(t.heading - 30) < 0.01 && Math.abs(t.gs - 20 * Math.cos(Math.PI / 6)) < 0.01);
+  assert.equal(P.windTriangle(0, 10, 0, 12).gs, null);
+  const plan = { home, wps: [north(1000, 100)], rth: true };
+  const calm = P.analyse(plan, flat, 30, 30, { speed: 20 }), windy = P.analyse(plan, flat, 30, 30, { speed: 20, wind: { from: 0, speed: 10 } });
+  assert.ok(Math.abs(windy.legs[0].time - 100) < 0.5 && windy.time > calm.time * 1.3);
+  assert.ok(P.analyse(plan, flat, 30, 30, { speed: 8, wind: { from: 0, speed: 10 } }).stalled);
+});
+
+test('time and distance include holds and laps', () => {
+  const opt = { speed: 20, loiter: 75 };
+  const one = P.analyse({ home, wps: [at(1000, 0, 100, { kind: 'race', laps: 1 })] }, flat, 30, 30, opt), four = P.analyse({ home, wps: [at(1000, 0, 100, { kind: 'race', laps: 4 })] }, flat, 30, 30, opt);
+  const lap = 2 * 600 + 4 * Math.hypot(100, 100);
+  assert.ok(Math.abs((four.length - one.length) - 3 * lap) < 5);
+  const held = P.analyse({ home, wps: [at(1000, 0, 100, { kind: 'orbit', time: 300 })] }, flat, 30, 30, opt);
+  assert.ok(Math.abs(held.per[0].time - held.per[0].eta - 300) < 1, 'five minutes after arriving');
+  const route = { home, wps: [north(1000, 100), at(1000, 1000)], rth: false };
+  assert.ok(P.analyse({ ...route, laps: 3 }, flat, 30, 30, opt).time > P.analyse(route, flat, 30, 30, opt).time * 2);
+});
+
+test('climbs beyond what the aircraft can do are marked', () => {
+  assert.equal(P.analyse({ home, wps: [north(100, 100)] }, flat, 30).per[0].steep, 'climb');
+  assert.equal(P.analyse({ home, wps: [north(1000, 100)] }, flat, 30).per[0].steep, '');
+});
+
+test('raising to clear the terrain lifts only what needs it', () => {
+  const plan = { home, wps: [north(500, 50), north(1500, 50), north(3000, 120)], rth: false };
+  assert.equal(P.fixHeights(plan, ridge, 30), 2);
+  assert.ok(P.analyse(plan, ridge, 30).legs.every((l) => l.status === 'ok'));
+  assert.equal(plan.wps[2].alt, 120);
+  const before = JSON.stringify(plan);
+  assert.equal(P.fixHeights(plan, () => null, 30), -1); assert.equal(JSON.stringify(plan), before);
+});
+
+test('airspace the track passes through is found, with the height flown inside it', () => {
+  const square = (n0, n1, props) => ({ type: 'Feature', properties: props, geometry: { type: 'Polygon', coordinates: [[at(n0, -100), at(n0, 100), at(n1, 100), at(n1, -100), at(n0, -100)].map((p) => [p.lon, p.lat])] } });
+  const r = P.analyse({ home, wps: [north(1000, 100)] }, flat, 30);
+  const hits = P.crosses([square(400, 600, { name: 'on the way' }), square(2000, 2100, { name: 'beyond' })], r.legs);
+  assert.deepEqual(hits.map((h) => h.props.name), ['on the way']);
+  assert.ok(Math.abs(hits[0].highest - 60) < 2, 'still climbing: 60 m at the far edge');
+});
+
+test('patterns survive a mission file, and an edited file is read as it stands', () => {
+  const plan = { home, wps: [north(500, 80), at(2000, 0, 100, { kind: 'race', course: 90, laps: 3 }), at(0, 0, 90, { kind: 'approach', course: 10 })], rth: true, land: false, laps: 1, smooth: true };
+  const xml = P.toMission(plan, { speed: 22 });
+  assert.deepEqual(P.fromMission(xml).plan.wps, plan.wps.map(P.clean));
+  const edited = xml.replace(/alt="80"/, 'alt="85"');
+  const read = P.fromMission(edited);
+  assert.ok(read.plan.wps.length > 3 && !read.plan.wps.some((w) => w.kind === 'race'));
+  assert.ok(read.skipped.some((s) => s.startsWith('JUMP')));
+});
+
+test('a plain file with a timed hold, whole-route laps and a landing return is understood', () => {
+  const plan = { home, wps: [north(500, 80), at(1000, 0, 80, { kind: 'orbit', time: 45 }), north(1500, 80)], rth: true, land: true, laps: 3 };
+  const bare = P.toMission(plan).replace(/<!--.*-->/, '');
+  const back = P.fromMission(bare).plan;
+  assert.deepEqual([back.laps, back.land, back.rth, back.wps[1].kind, back.wps[1].time], [3, true, true, 'orbit', 45]);
+  assert.equal(P.fromMission(P.toMission({ home, wps: plan.wps, rth: false, laps: 0 }).replace(/<!--.*-->/, '')).plan.laps, 0);
 });

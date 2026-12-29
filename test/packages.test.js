@@ -21,7 +21,7 @@ test('Node download helpers: checksum list, LTS choice, archive names', () => {
 });
 
 const MAC_APP = B.MAC_APP, MAC_RES = B.MAC_RES;
-const CORE = ['server.js', 'airspace.js', 'updater.js', 'launcher.js', 'launcher-api.js', 'launcher.html', 'index.html', 'plan.js', 'plan-store.js', 'backup.js', 'buildings.js', 'package.json', 'hub.env.example', 'vendor/leaflet.js', 'vendor/qrcode.js', 'assets/icon.png', 'sim/inav-sim.js', 'sim/mavlink.js'];
+const CORE = ['server.js', 'airspace.js', 'updater.js', 'launcher.js', 'launcher-api.js', 'launcher.html', 'index.html', 'plan.js', 'plan-core.js', 'plan-store.js', 'backup.js', 'buildings.js', 'package.json', 'hub.env.example', 'vendor/leaflet.js', 'vendor/qrcode.js', 'assets/icon.png', 'sim/inav-sim.js', 'sim/mavlink.js'];
 const STRAY = (f) => /(^|\/)(test|docs|tools|\.git|\.github|\.claude|dist|node_modules)\//.test(f) || /\.test\.js$|README\.md$|\.DS_Store/.test(f);
 
 test('each package holds the app and its own launchers, and nothing else (no tests, docs, build tools or other system\'s files)', () => {

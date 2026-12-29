@@ -68,3 +68,13 @@ test('a damaged or hand-made file is left out instead of reaching the planner', 
   assert.deepEqual(store.list().map((p) => p.id), ['0000000000000001']);
   assert.equal(store.get('0000000000000002').status, 404);
 });
+
+test('patterns and route settings are kept, and nothing else', () => {
+  const dir = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'plans-kind-'));
+  const store = require('../plan-store.js').createPlanStore(dir);
+  const r = store.save({ name: 'p', home: null, rth: true, land: true, laps: 3, smooth: true, wps: [{ lat: 1, lon: 2, alt: 3, kind: 'race', leg: 900, junk: 'x' }, { lat: 1, lon: 2, alt: 3, kind: '__proto__' }] });
+  assert.equal(r.status, 200);
+  assert.deepEqual([r.body.land, r.body.laps, r.body.smooth], [true, 3, true]);
+  assert.deepEqual(r.body.wps[0], { lat: 1, lon: 2, alt: 3, kind: 'race', course: 0, leg: 900, width: 200, side: 1, laps: 2 });
+  assert.deepEqual(r.body.wps[1], { lat: 1, lon: 2, alt: 3 });
+});

@@ -5,6 +5,7 @@
 <link rel="stylesheet" href="/vendor/leaflet.css">
 <script async src="/vendor/leaflet.js"></script>
 <script async src="/vendor/qrcode.js"></script>
+<script defer src="/plan-core.js"></script>
 <script defer src="/plan.js"></script>
 <style>
 /* Tokens. Names are shared with the script (--p, --op, --tc, --otc, --warn, --owarn, --sh, --sky, --gnd, --mute). */
@@ -183,7 +184,20 @@ button.chip.warn{background:var(--warn);color:var(--owarn)}
 .pill{padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600}
 .pill.ok,.chip.ok{background:var(--tc);color:var(--otc)}.pill.low,.chip.low{background:var(--warn);color:var(--owarn)}.pill.hit,.chip.hit{background:#c5221f;color:#fff}.pill.unknown,.chip.unknown{background:var(--sh);color:var(--mute)}
 .wpm{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:#1a73e8;color:#fff;font:700 12px Roboto,"Segoe UI",system-ui,sans-serif;border:1.5px solid #10161f}
-.wpm.home{background:#1e8e3e}.wpm.sel{border:3px solid #fff;box-shadow:0 0 0 1.5px #10161f}
+.wpm.home{background:#1e8e3e}.wpm.over{background:#00838f}.wpm.pat{background:#7b1fa2;border-radius:7px}
+.plansel{font:inherit;font-size:13px;padding:5px 8px;border-radius:8px;border:1px solid var(--out);background:var(--sl);color:var(--ink);max-width:100%}
+.planset{margin:0 0 10px}.planset summary{cursor:pointer;color:var(--mute);padding:4px 0}
+.planitem{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;min-height:32px}
+.planitem input{width:84px;font:inherit;padding:4px 8px;border-radius:8px;border:1px solid var(--out);background:var(--sl);color:var(--ink)}
+.planchecks{margin:0;padding:0;list-style:none;font-size:13px}.planchecks li{padding:4px 0 4px 20px;position:relative}
+.planchecks li::before{content:'';position:absolute;left:3px;top:10px;width:9px;height:9px;border-radius:50%;background:var(--out)}
+.planchecks li.hit::before{background:#c5221f}.planchecks li.low::before{background:#e8a100}
+#navlog{display:none}
+@media print{
+ body.printlog{background:#fff;color:#000}body.printlog>*:not(main),body.printlog main>*:not(#navlog){display:none!important}
+ body.printlog #navlog{display:block;font:11px/1.4 sans-serif;color:#000}
+ #navlog table{width:100%;border-collapse:collapse}#navlog th,#navlog td{border:1px solid #888;padding:3px 6px;text-align:left}#navlog td:last-child,#navlog th:last-child{display:none}
+}.wpm.sel{border:3px solid #fff;box-shadow:0 0 0 1.5px #10161f}
 @media(max-width:800px){
  .plangrid{grid-template-columns:1fr}#plan3d{height:52vh;height:52dvh;min-height:300px}#planmap{height:40vh;height:40dvh;min-height:240px}
  nav button{padding:8px 2px;font-size:12.5px}
@@ -253,12 +267,24 @@ button.chip.warn{background:var(--warn);color:var(--owarn)}
   <button class="chip" id="planundo">Undo</button><button class="chip" id="planclear">Clear</button><button class="chip" id="planimp">Import mission</button><button class="chip" id="planexp">Export mission</button>
   <input type="file" id="planfile" accept=".mission,.xml" hidden>
  </div>
- <div class="mrow small">
+ <div class="mrow small planbar">
+  <label>Click adds <select id="planadd" class="plansel"></select></label>
+  <button class="chip" id="plansmooth" title="Round each corner with extra waypoints, as an airliner's navigator does">Smooth turns: On</button>
+  <label>At the end <select id="planend" class="plansel"><option value="home">Return to launch</option><option value="land">Return and land</option><option value="circle">Circle the last point</option></select></label>
+  <label title="How many times to fly the route. Empty: until you take over">Laps <input type="number" class="planin" id="planlaps" min="0" max="100" placeholder="∞" style="width:58px"></label>
+  <select id="plantool" class="plansel" aria-label="Tools"><option value="">Tools…</option><option value="raise">Raise to clear terrain</option><option value="follow">Follow the terrain</option><option value="level">Set every height the same</option><option value="reverse">Reverse the route</option><option value="print">Print flight log</option></select>
+ </div>
+ <details class="planset small"><summary>Flight settings: height, speed, wind, battery</summary><div class="mrow">
   <label>New waypoint height <input type="number" class="planin" id="planalt" step="10"> <span class="planlen"></span></label>
   <label>Warn closer than <input type="number" class="planin" id="planmin" step="5"> <span class="planlen"></span></label>
-  <label>Cruise speed <input type="number" class="planin" id="planspd"> <span id="planspdu"></span></label>
-  <label class="chip"><input type="checkbox" id="planrth"> Return to launch</label>
- </div>
+  <label>Cruise airspeed <input type="number" class="planin" id="planspd"> <span class="planspdu"></span></label>
+  <label>Wind from <input type="number" class="planin" id="planwdir" step="10"> ° true</label>
+  <label>at <input type="number" class="planin" id="planwspd" min="0"> <span class="planspdu"></span></label>
+  <label>Battery lasts <input type="number" class="planin" id="planendure" min="0" placeholder="off"> min</label>
+  <label>Bank angle <input type="number" class="planin" id="planbank"> °</label>
+  <label>Circle radius <input type="number" class="planin" id="planloiter" step="5"> <span class="planlen"></span></label>
+  <label>Steepest climb <input type="number" class="planin" id="planclimb"> °</label>
+ </div></details>
  <div class="mrow">
   <button class="chip" id="plandrag" title="What dragging a numbered waypoint in the 3D view changes. Hold Shift to do the other.">Drag moves: Position</button>
   <button class="chip" id="planimg">Imagery: Satellite</button><button class="chip" id="plantop">Top view</button><button class="chip" id="planfit">Fit route</button>
@@ -269,11 +295,14 @@ button.chip.warn{background:var(--warn);color:var(--owarn)}
   <div id="plan3d" tabindex="0" aria-label="3D route view"><canvas id="plangl"></canvas><canvas id="planov"></canvas><div id="plannote" style="display:none"></div></div>
   <div id="planmap"></div>
  </div>
+ <div class="card"><div id="planitem" class="planitem small"></div></div>
+ <div class="card"><h2>Flight check</h2><ul id="planchecks" class="planchecks"></ul></div>
  <div class="card"><h2>Height along the route<span class="mute small">Drag a dot up or down. Dashed line: your minimum clearance.</span></h2><canvas id="planprof"></canvas></div>
- <div class="card"><h2>Waypoints<span class="mute small">Heights are above the launch point</span></h2>
-  <div class="plantable"><table><thead><tr><th>#</th><th>Height (<span class="planlen"></span>)</th><th>Above ground</th><th>Leg</th><th>Course</th><th>Leg check</th><th></th></tr></thead><tbody id="planrows"></tbody></table></div>
-  <p class="mute small" style="margin:10px 0 0">Planning only: nothing is sent to the aircraft. To fly a route, export it and load the file in INAV Configurator. <span id="plandir"></span> The check covers terrain only, not trees, buildings, wires or airspace.</p></div>
+ <div class="card"><h2>Flight log<span class="mute small">Heights are above the launch point. Times are from take-off.</span></h2>
+  <div class="plantable"><table><thead><tr><th>#</th><th>Item</th><th>Height (<span class="planlen"></span>)</th><th>Above ground</th><th>Distance</th><th>Course</th><th>Time</th><th>Check</th><th></th></tr></thead><tbody id="planrows"></tbody></table></div>
+  <p class="mute small" style="margin:10px 0 0">Planning only: nothing is sent to the aircraft. To fly a route, export it and load the file in INAV Configurator. <span id="plandir"></span> The terrain check does not see trees, buildings or wires.</p></div>
 </div>
+<div id="navlog"></div>
 <div id="maps" class="view">
  <div class="mrow"><button class="chip on" data-ml="street">Street</button><button class="chip" data-ml="sat">Satellite</button><button class="chip" data-ml="terrain">Terrain (3D)</button>
   <label class="chip"><input type="checkbox" id="omcov" checked> Show saved areas</label><span id="omzs" class="mute small"></span></div>

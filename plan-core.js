@@ -1,0 +1,389 @@
+'use strict';
+// The route planner's sums, with nothing about the screen in them: what each planned item turns into (the INAV mission and
+// the track over the ground), terrain clearance, wind and time, the pattern generators, and INAV mission files in and out.
+// The dashboard loads this before plan.js; the tests require it directly.
+//
+// A plan: {home:{lat,lon}|null, wps:[item], rth, land, laps, smooth}. Every `alt` is metres above the launch point.
+// An item is {lat,lon,alt} plus, for anything but an ordinary waypoint, `kind` and that kind's settings (see KINDS).
+// `laps` is how many times the whole route is flown: 1, more, or 0 for "until I take over".
+(function (root) {
+
+const R_M = 111320, RAD = Math.PI / 180, MAX_WPS = 120, ON_LAUNCH = 30, G = 9.81;
+const wrap360 = (d) => ((d % 360) + 360) % 360, wrap180 = (d) => wrap360(d + 180) - 180;
+const clampN = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const metres = (a, b) => Math.hypot((b.lon - a.lon) * R_M * Math.cos((a.lat + b.lat) / 2 * RAD), (b.lat - a.lat) * R_M);
+const bearing = (a, b) => wrap360(Math.atan2((b.lon - a.lon) * Math.cos((a.lat + b.lat) / 2 * RAD), b.lat - a.lat) / RAD);
+// The point `d` metres from `p` on a course (degrees true).
+const offset = (p, course, d) => ({ lat: p.lat + Math.cos(course * RAD) * d / R_M, lon: p.lon + Math.sin(course * RAD) * d / (R_M * Math.cos(p.lat * RAD)) });
+const turnRadius = (speed, bank) => speed * speed / (G * Math.tan(clampN(bank, 5, 60) * RAD));
+
+// ---- The kinds of item: what each is called and which settings it has ----
+// type: len (metres), deg, int, sec, side. A setting left out of a plan takes its default.
+const KINDS = {
+  wp: { name: 'Waypoint', tag: '', fields: {} },
+  over: { name: 'Fly-over waypoint', tag: 'Fly over', fields: {} },
+  orbit: { name: 'Timed circle', tag: 'Circle', fields: { time: { label: 'Circle for', type: 'sec', def: 120, min: 10, max: 3600 } } },
+  race: { name: 'Holding pattern', tag: 'Hold', fields: {
+    course: { label: 'Inbound course', type: 'deg', def: 0 },
+    leg: { label: 'Leg length', type: 'len', def: 600, min: 100, max: 20000 },
+    width: { label: 'Width', type: 'len', def: 200, min: 60, max: 5000 },
+    side: { label: 'Turns', type: 'side', def: 1 },
+    laps: { label: 'Laps', type: 'int', def: 2, min: 1, max: 100 } } },
+  survey: { name: 'Survey grid', tag: 'Survey', fields: {
+    course: { label: 'Track course', type: 'deg', def: 0 },
+    len: { label: 'Track length', type: 'len', def: 800, min: 50, max: 20000 },
+    across: { label: 'Area width', type: 'len', def: 500, min: 20, max: 20000 },
+    spacing: { label: 'Track spacing', type: 'len', def: 100, min: 10, max: 5000 } } },
+  square: { name: 'Expanding square search', tag: 'Square search', fields: {
+    course: { label: 'First course', type: 'deg', def: 0 },
+    spacing: { label: 'Track spacing', type: 'len', def: 150, min: 20, max: 5000 },
+    legs: { label: 'Legs', type: 'int', def: 10, min: 2, max: 60 },
+    side: { label: 'Turns', type: 'side', def: 1 } } },
+  sector: { name: 'Sector search', tag: 'Sector search', fields: {
+    course: { label: 'First course', type: 'deg', def: 0 },
+    radius: { label: 'Radius', type: 'len', def: 400, min: 50, max: 10000 },
+    side: { label: 'Turns', type: 'side', def: 1 } } },
+  approach: { name: 'Landing circuit', tag: 'Landing', fields: {
+    course: { label: 'Landing course', type: 'deg', def: 0 },
+    final: { label: 'Final length', type: 'len', def: 400, min: 100, max: 5000 },
+    width: { label: 'Circuit width', type: 'len', def: 250, min: 80, max: 3000 },
+    side: { label: 'Circuit', type: 'side', def: -1 } } },
+};
+const kindOf = (w) => (Object.hasOwn(KINDS, w.kind) ? w.kind : 'wp');
+function field(w, name) {
+  const f = KINDS[kindOf(w)].fields[name], v = w[name];
+  if (f.type === 'side') return v === 1 || v === -1 ? v : f.def;
+  if (!Number.isFinite(v)) return f.def;
+  if (f.type === 'deg') return wrap360(v);
+  return clampN(f.type === 'int' ? Math.round(v) : v, f.min, f.max);
+}
+// An item as it may be stored: position, height, and only the settings its kind really has.
+function clean(w) {
+  const out = { lat: w.lat, lon: w.lon, alt: w.alt }, k = kindOf(w);
+  if (k !== 'wp') out.kind = k;
+  for (const n in KINDS[k].fields) out[n] = field(w, n);
+  return out;
+}
+const lapsOf = (plan) => (plan.laps === 0 ? 0 : clampN(Math.round(plan.laps) || 1, 1, 100));
+
+// ---- What one item flies. `pts` are INAV waypoints: {lat,lon,alt} with optional action, p1, jump {to, times} (to = an index
+// into this item's own points). `note` says why something about the item had to be changed. ----
+function shape(w) {
+  const at = { lat: w.lat, lon: w.lon, alt: w.alt }, kind = kindOf(w), f = (n) => field(w, n);
+  const P = (p, extra) => ({ lat: p.lat, lon: p.lon, alt: w.alt, ...extra });
+  if (kind === 'orbit') return { pts: [P(at, { action: 'POSHOLD_TIME', p1: Math.round(f('time')) })] };
+  if (kind === 'race') {
+    // The fix is where the inbound leg ends. Turn there, fly the outbound leg, turn again, come back.
+    const c = f('course'), s = f('side'), leg = f('leg'), r = f('width') / 2, side = c + 90 * s;
+    const fix = at, abeam = offset(fix, side, 2 * r), far = offset(abeam, c + 180, leg), start = offset(far, side + 180, 2 * r);
+    const apex1 = offset(offset(fix, side, r), c, r), apex2 = offset(offset(start, side, r), c + 180, r);
+    const pts = [fix, apex1, abeam, far, apex2, start].map((p) => P(p)), laps = f('laps');
+    // INAV repeats a stretch with a jump. After the last lap, carry on to the fix once more and leave from it.
+    if (laps > 1) pts.push({ jump: { to: 0, times: laps - 1 } });
+    pts.push(P(fix));
+    return { pts, laps };
+  }
+  if (kind === 'survey') {
+    const c = f('course'), len = f('len'), across = f('across');
+    const n = clampN(Math.floor(across / f('spacing') + 1e-6) + 1, 2, 60), gap = across / (n - 1), pts = [];
+    for (let i = 0; i < n; i++) {
+      const mid = offset(at, c + 90, i * gap - across / 2), ends = [offset(mid, c + 180, len / 2), offset(mid, c, len / 2)];
+      if (i % 2) ends.reverse();
+      pts.push(P(ends[0]), P(ends[1]));
+    }
+    return { pts };
+  }
+  if (kind === 'square') { // IAMSAR expanding square: legs of 1,1,2,2,3,3... spacings, turning 90 degrees each time
+    const pts = [P(at)]; let p = at;
+    for (let i = 0; i < f('legs'); i++) { p = offset(p, f('course') + 90 * i * f('side'), (Math.floor(i / 2) + 1) * f('spacing')); pts.push(P(p)); }
+    return { pts };
+  }
+  if (kind === 'sector') { // IAMSAR sector search: three triangles through the datum, 120 degrees at every turn
+    const c = f('course'), s = f('side'), r = f('radius'), pts = [P(at)];
+    for (let k = 0; k < 3; k++) {
+      const out = c + k * 120 * s, a = offset(at, out, r), b = offset(a, out + 120 * s, r);
+      pts.push(P(a), P(b), P(at));
+    }
+    return { pts };
+  }
+  if (kind === 'approach') { // downwind past the touchdown point, base, then final down to it. `alt` is the circuit height.
+    const c = f('course'), s = f('side'), final = f('final'), side = c + 90 * s, width = f('width'), h = w.alt;
+    const turnIn = offset(at, c + 180, final);
+    return { pts: [
+      { ...offset(at, side, width), alt: h },
+      { ...offset(turnIn, side, width), alt: h * 0.75 },
+      { ...turnIn, alt: h * 0.5 },
+      { lat: at.lat, lon: at.lon, alt: 0, action: 'LAND' },
+    ] };
+  }
+  return { pts: [P(at)] };
+}
+
+// Replace a sharp corner between `a`, `b` and `c` with points round an arc of radius `r` (a fly-by turn, as an airliner's
+// navigator flies it). Returns null where there is no room or no need. Never uses more than 45% of either leg.
+function flyBy(a, b, c, r) {
+  const inCourse = bearing(a, b), turn = wrap180(bearing(b, c) - inCourse), angle = Math.abs(turn);
+  if (angle < 25 || angle > 150) return null;
+  const tan = Math.tan(angle / 2 * RAD), d = Math.min(r * tan, 0.45 * metres(a, b), 0.45 * metres(b, c)), radius = d / tan;
+  const steps = Math.min(Math.ceil(angle / 30), Math.floor(radius * angle * RAD / 25)); // points closer than 25 m only confuse the aircraft
+  if (d < 15 || steps < 1) return null;
+  const sign = Math.sign(turn), start = offset(b, inCourse + 180, d), centre = offset(start, inCourse + 90 * sign, radius);
+  return Array.from({ length: steps + 1 }, (_, k) => ({ ...offset(centre, inCourse - 90 * sign + sign * angle * k / steps, radius), alt: b.alt }));
+}
+
+// ---- Compile: the whole plan as INAV mission items, and as the track flown over the ground ----
+// opt: {speed (m/s), bank (deg), loiter (m, the flight controller's circle radius)}
+// items: {action, lat, lon, alt, p1, p2, item}. path: {a, b, to (item index, -1 = the way home), end (b is where the item is reached)}.
+function compile(plan, opt = {}) {
+  const { home, wps } = plan, speed = opt.speed || 18, bank = opt.bank || 35, loiter = opt.loiter || 75;
+  const radius = turnRadius(speed, bank), shapes = wps.map(shape), notes = [];
+  // the stretch of points that may be rounded: ordinary waypoints between two other points
+  const flat = []; shapes.forEach((s, i) => s.pts.forEach((p) => flat.push({ p, i })));
+  const geo = (k) => (flat[k] && !flat[k].p.jump ? flat[k].p : null);
+  const arcs = new Map();
+  if (plan.smooth) flat.forEach(({ p, i }, k) => {
+    if (kindOf(wps[i]) !== 'wp' || p.action) return;
+    const before = k ? geo(k - 1) : home && { ...home, alt: 0 }, after = geo(k + 1) || (k === flat.length - 1 && plan.rth ? home && { ...home, alt: p.alt } : null);
+    const pts = before && after && flyBy(before, p, after, radius);
+    if (pts) arcs.set(k, pts);
+  });
+
+  const items = [], path = [], counts = wps.map(() => 0);
+  let prev = home ? { lat: home.lat, lon: home.lon, alt: 0 } : null, k = 0, extra = 0;
+  const fly = (b, to, end) => { if (prev) path.push({ a: prev, b, to, end }); prev = b; };
+  const circle = (c, to, turns) => { // the circle flown round a point, for the terrain check and the pictures
+    const from = prev && metres(prev, c) > 1 ? bearing(c, prev) : 0, start = offset(c, from, loiter);
+    fly({ ...start, alt: c.alt }, to, false);
+    for (let j = 1; j <= 24; j++) fly({ ...offset(c, from + j * 15 * turns, loiter), alt: c.alt }, to, false);
+  };
+  shapes.forEach((s, i) => {
+    const firstItem = items.length;
+    s.pts.forEach((p, j) => {
+      const list = arcs.get(k++);
+      if (p.jump) { items.push({ action: 'JUMP', lat: 0, lon: 0, alt: 0, p1: firstItem + p.jump.to + 1, p2: p.jump.times, item: i }); extra += p.jump.times; return; }
+      const points = list || [p];
+      points.forEach((q, n) => {
+        items.push({ action: p.action || 'WAYPOINT', lat: q.lat, lon: q.lon, alt: q.alt, p1: p.p1 || 0, p2: 0, item: i }); counts[i]++;
+        // "reached" is the middle of a rounded corner, or an item's own point
+        const reached = kindOf(wps[i]) === 'wp' || kindOf(wps[i]) === 'over' ? n === Math.floor(points.length / 2) : j === 0 && kindOf(wps[i]) !== 'approach';
+        fly({ lat: q.lat, lon: q.lon, alt: q.alt }, i, reached || (kindOf(wps[i]) === 'approach' && p.action === 'LAND'));
+      });
+      if (p.action === 'POSHOLD_TIME') { const hold = prev; circle(hold, i, 1); prev = hold; }
+    });
+  });
+
+  const last = wps.length ? wps[wps.length - 1] : null, lands = last && kindOf(last) === 'approach';
+  const laps = lapsOf(plan);
+  let lapItems = 0;
+  if (items.length && laps !== 1 && !lands) {
+    // INAV cannot jump to the point right before the jump, so there must be at least two waypoints ahead of it
+    const firstGeo = items.findIndex((x) => x.action !== 'JUMP');
+    if (items.length - firstGeo >= 2) { items.push({ action: 'JUMP', lat: 0, lon: 0, alt: 0, p1: firstGeo + 1, p2: laps ? laps - 1 : -1, item: -1 }); lapItems = 1; }
+    else notes.push('Add a second waypoint to fly laps');
+  }
+  if (wps.some((w, i) => kindOf(w) === 'approach' && i < wps.length - 1)) notes.push('A landing circuit ends the flight: nothing after it is flown');
+  if (items.length && lapItems && laps !== 1 && path.length) { // show the leg that starts the next lap
+    const first = path[0].b;
+    path.push({ a: prev, b: first, to: -2, end: false });
+  }
+  if (items.length && plan.rth && !lands && !(lapItems && laps === 0)) {
+    items.push({ action: 'RTH', lat: 0, lon: 0, alt: 0, p1: plan.land ? 1 : 0, p2: 0, item: -1 });
+    if (home && prev) fly({ lat: home.lat, lon: home.lon, alt: prev.alt }, -1, true);
+  }
+  // an ordinary route that just ends: the aircraft circles its last point
+  const circles = items.length && !lands && !(lapItems && laps === 0) && !(plan.rth);
+  if (circles && home && prev) { // checked against the ground, but not part of the flight's distance or time
+    const from = path.length;
+    circle(prev, wps.length - 1, 1);
+    for (const l of path.slice(from)) l.after = true;
+  }
+  return { items, path, counts, notes, radius, laps: lapItems ? laps : 1, lands: !!lands, circles: !!circles };
+}
+
+// ---- Wind: the heading that holds a course, and the speed over the ground (null if the wind is too strong to make any) ----
+function windTriangle(course, tas, windFrom, windSpeed) {
+  const a = (windFrom - course) * RAD, cross = windSpeed * Math.sin(a), head = windSpeed * Math.cos(a);
+  if (!(tas > 0) || Math.abs(cross) >= tas) return { heading: course, gs: null };
+  const wca = Math.asin(cross / tas), gs = tas * Math.cos(wca) - head;
+  return { heading: wrap360(course + wca / RAD), gs: gs > 0.5 ? gs : null };
+}
+
+// ---- Terrain clearance, climb and descent, wind and time along the compiled track ----
+// `ground(lat,lon)` gives metres above sea level, or null while it is not known.
+// A leg's status is 'hit' (into the ground), 'low' (under minClear), 'unknown' (elevation missing) or 'ok'.
+// Being low is expected (`excused`) right at the launch point, on the first climb while the aircraft has not yet reached
+// minClear (as long as the ground there is no higher than where it took off), and on the final approach to a landing.
+function analyse(plan, ground, minClear = 30, step = 30, opt = {}) {
+  const g0 = plan.home ? ground(plan.home.lat, plan.home.lon) : null;
+  const route = compile(plan, opt), res = { homeElev: g0, legs: [], per: [], length: 0, time: 0, minClear: null, unknown: false, route, maxFromHome: 0, stalled: false };
+  const speed = opt.speed || 18, wind = opt.wind || { from: 0, speed: 0 }, climbMax = opt.climb || 20, diveMax = opt.dive || 15;
+  if (!plan.home || !plan.wps.length) return res;
+  let along = 0; // distance along the drawn track, for the side view
+  route.path.forEach((leg, index) => {
+    const len = metres(leg.a, leg.b), n = Math.max(1, Math.min(600, Math.ceil(len / step))), samples = [];
+    const item = leg.to >= 0 ? plan.wps[leg.to] : null, landing = item && kindOf(item) === 'approach' && leg.b.alt < minClear;
+    let min = null, unknown = g0 == null, hit = false;
+    for (let k = 0; k <= n; k++) {
+      const f = k / n, lat = leg.a.lat + (leg.b.lat - leg.a.lat) * f, lon = leg.a.lon + (leg.b.lon - leg.a.lon) * f;
+      const alt = leg.a.alt + (leg.b.alt - leg.a.alt) * f, g = ground(lat, lon);
+      const clear = g == null || g0 == null ? null : g0 + alt - g;
+      const excused = metres(plan.home, { lat, lon }) < ON_LAUNCH || (landing && clear != null && clear > -3) ||
+        (index === 0 && leg.b.alt >= minClear && alt < minClear && g != null && g0 != null && g - g0 <= 3);
+      samples.push({ d: along + len * f, lat, lon, alt, ground: g, clear, excused });
+      if (clear == null) { unknown = true; continue; }
+      if (excused) continue;
+      if (min == null || clear < min) min = clear;
+      if (clear <= 0) hit = true;
+    }
+    const status = hit ? 'hit' : min != null && min < minClear ? 'low' : unknown ? 'unknown' : 'ok';
+    const course = bearing(leg.a, leg.b), w = windTriangle(course, speed, wind.from, wind.speed);
+    const rise = leg.b.alt - leg.a.alt, slope = len > 1 ? Math.atan2(rise, len) / RAD : 0;
+    const steep = slope > climbMax ? 'climb' : -slope > diveMax && !landing ? 'descent' : '';
+    const time = len < 0.5 ? 0 : w.gs ? len / w.gs : null;
+    if (time == null) res.stalled = true;
+    res.legs.push({ ...leg, len, start: along, min, status, samples, bearing: course, heading: w.heading, gs: w.gs, time, slope, steep });
+    along += len;
+    if (!leg.after) { res.length += len; res.time += time || 0; }
+    res.maxFromHome = Math.max(res.maxFromHome, metres(plan.home, leg.b));
+    if (min != null && (res.minClear == null || min < res.minClear)) res.minClear = min;
+    if (unknown) res.unknown = true;
+  });
+  // Totals for each item, with what the track does not draw: a holding pattern's extra laps and a timed circle's time.
+  const sum = (legs, k) => legs.reduce((s, l) => s + (l[k] || 0), 0);
+  let clock = 0;
+  res.per = plan.wps.map((w, i) => {
+    const mine = res.legs.filter((l) => l.to === i), kind = kindOf(w);
+    const counted = mine.filter((l) => !l.after);
+    let len = sum(counted, 'len'), time = sum(counted, 'time');
+    if (kind === 'race') { const laps = field(w, 'laps'), lap = mine.slice(1, 7); len += (laps - 1) * sum(lap, 'len'); time += (laps - 1) * sum(lap, 'time'); }
+    if (kind === 'orbit') time += field(w, 'time') - sum(counted.slice(-25), 'time'); // the drawn circle is one turn; the hold lasts as long as asked
+    const reach = mine.findIndex((l) => l.end), eta = clock + sum(mine.slice(0, reach + 1), 'time');
+    res.time += time - sum(counted, 'time'); res.length += len - sum(counted, 'len'); clock += time;
+    const worst = ['hit', 'low', 'unknown', 'ok'].find((s) => mine.some((l) => l.status === s)) || 'ok';
+    const mins = mine.map((l) => l.min).filter((m) => m != null);
+    return { len, time, eta, status: worst, min: mins.length ? Math.min(...mins) : null, in: mine[0] || null, steep: mine.find((l) => l.steep)?.steep || '' };
+  });
+  if (route.laps > 1) {
+    const lap = res.legs.filter((l, i) => i > 0 && l.to !== -1 && !l.after);
+    res.time += (route.laps - 1) * lap.reduce((s, l) => s + (l.time || 0), 0); res.length += (route.laps - 1) * lap.reduce((s, l) => s + l.len, 0);
+  }
+  return res;
+}
+
+// New heights so that nothing on the route is under `agl` above the ground. Only raises. Returns how many items changed,
+// or -1 while the ground under the route is not all known.
+function fixHeights(plan, ground, agl, opt = {}) {
+  const before = plan.wps.map((w) => w.alt);
+  for (let pass = 0; pass < 40; pass++) {
+    const r = analyse(plan, ground, agl, 30, opt);
+    if (r.unknown) { plan.wps.forEach((w, i) => (w.alt = before[i])); return -1; }
+    const need = plan.wps.map(() => 0);
+    for (const leg of r.legs) {
+      const short = Math.max(0, ...leg.samples.filter((s) => !s.excused).map((s) => agl - s.clear));
+      if (!(short > 0.5)) continue;
+      // the leg is held up by the item it arrives at, and by the one it came from
+      const i = leg.to >= 0 ? leg.to : plan.wps.length - 1;
+      need[i] = Math.max(need[i], short);
+      if (i > 0) need[i - 1] = Math.max(need[i - 1], short);
+    }
+    if (!need.some(Boolean)) break;
+    need.forEach((m, i) => { if (m) plan.wps[i].alt = Math.min(6000, Math.ceil((plan.wps[i].alt + m) / 5) * 5); });
+  }
+  return plan.wps.filter((w, i) => w.alt !== before[i]).length;
+}
+
+// The route flown the other way round. Patterns keep their own shape.
+function reverse(plan) { plan.wps.reverse(); }
+
+// ---- Airspace: which areas (GeoJSON features, polygons) the track enters ----
+function inRing(x, y, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i], [xj, yj] = ring[j];
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function crosses(features, legs) {
+  const out = [];
+  for (const f of features) {
+    const g = f.geometry || {}, polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+    const bb = f.properties?.bb;
+    const inside = (s) => (!bb || (s.lon >= bb[0] && s.lat >= bb[1] && s.lon <= bb[2] && s.lat <= bb[3])) &&
+      polys.some((p) => inRing(s.lon, s.lat, p[0]) && !p.slice(1).some((hole) => inRing(s.lon, s.lat, hole)));
+    let leg = null, highest = null; // highest = the most height above ground the track has while inside
+    const near = (l) => !bb || (Math.max(l.a.lon, l.b.lon) >= bb[0] && Math.min(l.a.lon, l.b.lon) <= bb[2] && Math.max(l.a.lat, l.b.lat) >= bb[1] && Math.min(l.a.lat, l.b.lat) <= bb[3]);
+    for (const l of legs) if (near(l)) for (const s of l.samples) if (inside(s)) { leg = leg || l; if (s.clear != null) highest = Math.max(highest ?? s.clear, s.clear); }
+    if (leg) out.push({ props: f.properties || {}, leg, highest });
+  }
+  return out;
+}
+
+// ---- INAV mission files (the XML that INAV Configurator and mwp read and write) ----
+const b64 = (s) => (typeof Buffer !== 'undefined' ? Buffer.from(s, 'utf8').toString('base64') : btoa(unescape(encodeURIComponent(s))));
+const unb64 = (s) => (typeof Buffer !== 'undefined' ? Buffer.from(s, 'base64').toString('utf8') : decodeURIComponent(escape(atob(s))));
+const itemXml = (m, i, last) => `<missionitem no="${i + 1}" action="${m.action}" lat="${m.lat ? m.lat.toFixed(7) : 0}" lon="${m.lon ? m.lon.toFixed(7) : 0}" alt="${Math.round(m.alt)}" parameter1="${m.p1}" parameter2="${m.p2}" parameter3="0" flag="${last ? 165 : 0}"/>`;
+const itemsXml = (items) => items.map((m, i) => ' ' + itemXml(m, i, i === items.length - 1) + '\n').join('');
+
+// The planner's own items ride along in a comment, so that a pattern comes back as a pattern. It is used only while the
+// waypoints in the file are still exactly the ones it produces.
+function toMission(plan, opt = {}) {
+  const { items } = compile(plan, opt);
+  const meta = plan.home ? ` <mwp home-x="${plan.home.lon.toFixed(7)}" home-y="${plan.home.lat.toFixed(7)}"/>\n` : '';
+  const own = { wps: plan.wps.map(clean), rth: !!plan.rth, land: !!plan.land, laps: lapsOf(plan), smooth: !!plan.smooth, opt: { speed: opt.speed || 18, bank: opt.bank || 35, loiter: opt.loiter || 75 } };
+  return '<?xml version="1.0" encoding="utf-8"?>\n<mission>\n <!-- hubplan:' + b64(JSON.stringify(own)) + ' -->\n <version value="2.3-pre8"/>\n' + meta + itemsXml(items) + '</mission>\n';
+}
+
+// Reads a mission file back. Throws with a plain message rather than loading something that would be drawn wrongly.
+function fromMission(xml) {
+  if (!/<mission[\s>]/i.test(xml)) throw new Error('That is not an INAV mission file.');
+  const attrs = (tag) => Object.fromEntries([...tag.matchAll(/([\w-]+)\s*=\s*"([^"]*)"/g)].map((m) => [m[1].toLowerCase(), m[2]]));
+  const point = (lat, lon) => Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 85 && Math.abs(lon) <= 180 && (lat !== 0 || lon !== 0);
+  const plan = { home: null, wps: [], rth: false, land: false, laps: 1, smooth: false }, skipped = [];
+  const comment = xml.match(/<!--\s*hubplan:([A-Za-z0-9+/=]+)\s*-->/), bare = xml.replace(/<!--[\s\S]*?-->/g, '');
+  const meta = bare.match(/<(?:mwp|meta)\b[^>]*>/i);
+  if (meta) { const a = attrs(meta[0]), lat = +a['home-y'], lon = +a['home-x']; if (point(lat, lon)) plan.home = { lat, lon }; }
+  const tags = [...bare.matchAll(/<missionitem\b[^>]*>/gi)].map(([t]) => attrs(t));
+
+  if (comment) {
+    try {
+      const own = JSON.parse(unb64(comment[1]));
+      if (own.wps.length && own.wps.length <= MAX_WPS && own.wps.every((w) => point(w.lat, w.lon) && Number.isFinite(w.alt))) {
+        const full = { home: plan.home, wps: own.wps.map(clean), rth: !!own.rth, land: !!own.land, laps: own.laps === 0 ? 0 : lapsOf(own), smooth: !!own.smooth };
+        const made = compile(full, own.opt).items;
+        const same = made.length === tags.length && made.every((m, i) => {
+          const a = tags[i];
+          return String(a.action).toUpperCase() === m.action && Math.abs(+a.lat - m.lat) < 2e-6 && Math.abs(+a.lon - m.lon) < 2e-6 &&
+            +a.alt === Math.round(m.alt) && +a.parameter1 === m.p1 && +a.parameter2 === m.p2;
+        });
+        if (same) return { plan: full, skipped };
+      }
+    } catch (e) { /* a damaged note: read the waypoints themselves */ }
+  }
+
+  const note = (s) => skipped.push(s);
+  tags.forEach((a, n) => {
+    const action = (a.action || '').toUpperCase();
+    if (action === 'RTH') { plan.rth = true; plan.land = +a.parameter1 > 0; return; }
+    if (action === 'JUMP') { // only "fly the whole route again" can be shown
+      if (+a.parameter1 === 1 && n >= 2 && tags.slice(n + 1).every((t) => String(t.action).toUpperCase() === 'RTH')) plan.laps = +a.parameter2 < 0 ? 0 : clampN(+a.parameter2 + 1 || 1, 1, 100);
+      else note('JUMP (only a repeat of the whole route is kept)');
+      return;
+    }
+    if (!['WAYPOINT', 'POSHOLD_UNLIM', 'POSHOLD_TIME', 'LAND'].includes(action)) return note(action || 'unnamed');
+    if (+a.parameter3 & 1) throw new Error('This mission uses sea-level altitudes, which the planner cannot read yet.');
+    const lat = +a.lat, lon = +a.lon, alt = +a.alt;
+    if (!point(lat, lon) || !Number.isFinite(alt)) throw new Error('A waypoint in this file has no usable position.');
+    const w = { lat, lon, alt: clampN(alt, -500, 10000) };
+    if (action === 'POSHOLD_TIME') Object.assign(w, { kind: 'orbit', time: +a.parameter1 || 120 });
+    else if (action !== 'WAYPOINT') note(action + ' (kept as a plain waypoint)');
+    plan.wps.push(w);
+  });
+  if (!plan.wps.length) throw new Error('No waypoints in that file.');
+  if (plan.wps.length > MAX_WPS) throw new Error('That file has more than ' + MAX_WPS + ' waypoints.');
+  return { plan, skipped };
+}
+
+const api = { MAX_WPS, KINDS, kindOf, field, clean, lapsOf, metres, bearing, offset, turnRadius, shape, flyBy, compile, windTriangle, analyse, fixHeights, reverse, crosses, toMission, fromMission, itemsXml };
+if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.PlanCore = api;
+})(typeof window !== 'undefined' ? window : globalThis);
