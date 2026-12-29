@@ -479,6 +479,13 @@ Choose one under **Click adds**, then click where it goes.
 - **Tools** raise the route to clear terrain, follow the terrain at one height, reverse it, or print a flight log.
 - **Flight check** lists what to look at before flying: ground clearance, steep climbs, wind, battery, the INAV
   120-waypoint limit, FAA airspace and drone ceilings along the route, and INAV settings that must match.
+- **Aircraft**: with *ZOHD Altus* chosen (the default), the check also asks whether the aircraft can fly the route:
+  take-off weight, cruise speed against the stall in a banked turn, climbs and descents, turns, circles and holding
+  patterns that need more bank or room than there is (more so in wind), and the energy the flight takes from the
+  batteries (two 4S 1300 mAh in parallel unless you say otherwise, keeping a fifth of the charge).
+  The sellers publish 1200 g maximum, 70 km/h on about 5 A, 30 km/h minimum and 120 km/h maximum. Climb power, the
+  power used at other speeds and the glide are **estimates**: correct *Take-off weight* and *Amps at cruise* from your
+  own aircraft, and treat the results as a guide rather than a promise.
 
 ### Into INAV
 

@@ -407,6 +407,66 @@ function crosses(features, legs) {
   return out;
 }
 
+// ---- What the aircraft itself can manage ----
+// ZOHD Altus (980 mm, twin 2204 motors, 4S). Published by its sellers: 1200 g most at take-off, 70 km/h on about 5 A,
+// at least 30 km/h, 120 km/h flat out. NOT published, and estimated here: the power it can put into a climb, the power
+// curve either side of cruise, and the propeller efficiency (which also sets how steeply it can come down).
+const ALTUS = { name: 'ZOHD Altus', maxMass: 1.2, refMass: 0.95, minSpeed: 30 / 3.6, maxSpeed: 120 / 3.6, cruise: 70 / 3.6, cruiseAmps: 5,
+  cells: 4, maxPower: 220, idle: 5, bestSpeed: 13, eta: 0.55, usable: 0.8 };
+
+// Checks a route that `analyse` has worked out against an airframe. cfg: {speed, bank, loiter, wind:{speed},
+// weight (g), packs, mah (each, wired in parallel), amps (current at cruise)}. Item numbers are leg.to (-1 = the last leg).
+function perform(plan, res, cfg = {}, air = ALTUS) {
+  const speed = cfg.speed || 18, bank = clampN(cfg.bank || 35, 5, 60), loiter = cfg.loiter || 75, blow = cfg.wind?.speed || 0;
+  const mass = (cfg.weight || air.refMass * 1000) / 1000, heavy = mass / air.refMass, volts = air.cells * 3.7;
+  // level flight power: drag that grows with speed, and lift's drag that grows with weight and load and falls with speed
+  const a = ((cfg.amps || air.cruiseAmps) * volts - air.idle) / (air.cruise ** 3 + 3 * air.bestSpeed ** 4 / air.cruise), b = 3 * a * air.bestSpeed ** 4;
+  const level = (n = 1) => air.idle + a * speed ** 3 + b * (heavy * n) ** 2 / speed;
+  const load = 1 / Math.cos(bank * RAD), slowest = air.minSpeed * Math.sqrt(heavy * load);
+  const climbMax = Math.max(0, air.maxPower - level()) * air.eta / (mass * G), sink = (level() - air.idle) * air.eta / (mass * G);
+  const out = { name: air.name, mass, maxMass: air.maxMass, slowest, fastest: air.maxSpeed, climbMax, sink,
+    speed: speed < slowest || speed > air.maxSpeed ? 'hit' : speed < slowest * 1.25 ? 'low' : 'ok',
+    climb: { hit: new Set(), low: new Set() }, dive: { hit: new Set(), low: new Set() }, turns: new Set(), circles: null };
+
+  let energy = 0, timed = 0;
+  for (const leg of res.legs) {
+    if (!(leg.time > 0)) continue;
+    const vz = (leg.b.alt - leg.a.alt) / leg.time, item = leg.to >= 0 ? plan.wps[leg.to] : null, kind = item ? kindOf(item) : 'wp';
+    // a metre or two over a very short leg is nothing the aircraft has to work at
+    if (Math.abs(leg.b.alt - leg.a.alt) > 5 && kind !== 'approach') {
+      if (vz > climbMax) out.climb.hit.add(leg.to); else if (vz > climbMax * 0.7) out.climb.low.add(leg.to);
+      else if (-vz > sink * 2) out.dive.hit.add(leg.to); else if (-vz > sink) out.dive.low.add(leg.to);
+    }
+    if (leg.after) continue;
+    const circling = kind === 'orbit' || kind === 'race';
+    energy += clampN(level(circling ? load : 1) + mass * G * vz / air.eta, air.idle, air.maxPower) * leg.time; timed += leg.time;
+  }
+  const watts = timed ? energy / timed : level();
+  out.wh = watts * res.time / 3600;
+  out.usableWh = volts * (cfg.packs || 2) * (cfg.mah || 1300) / 1000 * air.usable;
+  out.used = out.wh / out.usableWh;
+  out.cruiseMin = out.usableWh / level() * 60;
+  out.cruiseKm = out.cruiseMin * 60 * speed / 1000;
+
+  // Turns. Downwind the ground goes by fastest, so that is where a turn needs the most room.
+  const over = speed + blow, needs = (radius) => Math.atan(over * over / (G * radius)) / RAD;
+  const circle = (what, radius) => { const need = needs(radius); if (need > bank + 2 && !(out.circles && out.circles.need >= need)) out.circles = { what, need, radius, fits: over * over / (G * Math.tan(bank * RAD)) }; };
+  if (res.route.circles || plan.wps.some((w) => kindOf(w) === 'orbit')) circle('circle', loiter);
+  plan.wps.forEach((w) => { if (kindOf(w) === 'race') circle('hold', field(w, 'width') / 2); });
+  const pts = plan.home ? [{ lat: plan.home.lat, lon: plan.home.lon, to: -1 }] : [];
+  plan.wps.forEach((w, i) => { for (const p of shape(w).pts) if (!p.jump) pts.push({ lat: p.lat, lon: p.lon, to: i, hold: kindOf(w) === 'race' }); });
+  const end = endOf(plan);
+  if (end) pts.push({ ...end, to: -1 }); else if (plan.rth && plan.home) pts.push({ ...plan.home, to: -1 });
+  for (let i = 1; i < pts.length - 1; i++) {
+    const p = pts[i - 1], q = pts[i], r = pts[i + 1], before = metres(p, q), after = metres(q, r);
+    if (q.hold || before < 1 || after < 1) continue;
+    const turn = Math.abs(wrap180(bearing(q, r) - bearing(p, q)));
+    // the turn has to start and finish within half of each leg
+    if (turn >= 30 && needs(Math.min(before, after) / 2 / Math.tan(Math.min(turn, 150) / 2 * RAD)) > bank + 2) out.turns.add(q.to);
+  }
+  return out;
+}
+
 // ---- INAV mission files (the XML that INAV Configurator and mwp read and write) ----
 const b64 = (s) => (typeof Buffer !== 'undefined' ? Buffer.from(s, 'utf8').toString('base64') : btoa(unescape(encodeURIComponent(s))));
 const unb64 = (s) => (typeof Buffer !== 'undefined' ? Buffer.from(s, 'base64').toString('utf8') : decodeURIComponent(escape(atob(s))));
@@ -474,6 +534,6 @@ function fromMission(xml) {
   return { plan, skipped };
 }
 
-const api = { MAX_WPS, KINDS, kindOf, field, clean, lapsOf, metres, bearing, offset, turnRadius, shape, flyBy, compile, endOf, cleanEnd, windTriangle, analyse, fixHeights, reverse, crosses, flightTrack, follow, simplify, toMission, fromMission, itemsXml };
+const api = { MAX_WPS, KINDS, kindOf, field, clean, lapsOf, metres, bearing, offset, turnRadius, shape, flyBy, compile, endOf, cleanEnd, windTriangle, analyse, fixHeights, reverse, crosses, flightTrack, follow, simplify, toMission, fromMission, itemsXml, ALTUS, perform };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.PlanCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);

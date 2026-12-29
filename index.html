@@ -376,6 +376,11 @@ body.simming #v3dWrap{height:calc(100vh - 260px)}
     <label>Cruise airspeed (<span class="planspdu"></span>)<input type="number" class="planin" id="planspd"></label>
     <label>Wind from (° true)<input type="number" class="planin" id="planwdir" step="10"></label>
     <label>Wind speed (<span class="planspdu"></span>)<input type="number" class="planin" id="planwspd" min="0"></label>
+    <label>Aircraft<select id="planaircraft" class="plansel"><option value="altus">ZOHD Altus</option><option value="none">Other</option></select></label>
+    <label class="planair" title="Everything on board, batteries included. Weigh it.">Take-off weight (g)<input type="number" class="planin" id="planweight" step="10"></label>
+    <label class="planair" title="4S packs, wired in parallel">4S battery packs<input type="number" class="planin" id="planpacks" min="1" max="6"></label>
+    <label class="planair">Each pack (mAh)<input type="number" class="planin" id="planmah" step="50"></label>
+    <label class="planair" title="Current at 70 km/h in level flight. Correct it from your own flights.">Amps at cruise<input type="number" class="planin" id="planamps" step="0.5"></label>
     <label>Battery lasts (min)<input type="number" class="planin" id="planendure" min="0" placeholder="off"></label>
     <label>Bank angle (°)<input type="number" class="planin" id="planbank"></label>
     <label>Circle radius (<span class="planlen"></span>)<input type="number" class="planin" id="planloiter" step="5"></label>

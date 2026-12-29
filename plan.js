@@ -11,7 +11,7 @@ const R_M = 111320, RAD = Math.PI / 180;
 
 // ---- State ----
 const plan = { home: null, wps: [], end: null, rth: true, land: false, laps: 1, smooth: true };
-const opt = { alt: 100, clear: 30, speed: 18, bank: 35, loiter: 75, climb: 20, windFrom: 0, wind: 0, endure: 0, img: 'sat', drag: 'move', show: 'both' };
+const opt = { alt: 100, clear: 30, speed: 18, bank: 35, loiter: 75, climb: 20, windFrom: 0, wind: 0, endure: 0, aircraft: 'altus', weight: 950, packs: 2, mah: 1300, amps: 5, img: 'sat', drag: 'move', show: 'both' };
 // What the sums need from those settings.
 const sums = () => ({ speed: opt.speed, bank: opt.bank, loiter: opt.loiter, climb: opt.climb, wind: { from: opt.windFrom, speed: opt.wind } });
 let adding = 'wp';          // what the next click places
@@ -24,7 +24,7 @@ try { const s = JSON.parse(localStorage.getItem('plan') || '{}'); if (s.plan) Ob
 if (!Array.isArray(plan.wps) || !plan.wps.every((w) => w && Number.isFinite(w.lat) && Number.isFinite(w.lon) && Number.isFinite(w.alt))) plan.wps = [];
 if (plan.home && !(Number.isFinite(plan.home.lat) && Number.isFinite(plan.home.lon))) plan.home = null;
 plan.end = C.cleanEnd(plan.end);
-for (const [k, lo, hi, def] of [['alt', 5, 6000, 100], ['clear', 0, 1000, 30], ['speed', 1, 150, 18], ['bank', 5, 60, 35], ['loiter', 20, 1000, 75], ['climb', 3, 60, 20], ['windFrom', 0, 360, 0], ['wind', 0, 100, 0], ['endure', 0, 1000, 0]])
+for (const [k, lo, hi, def] of [['alt', 5, 6000, 100], ['clear', 0, 1000, 30], ['speed', 1, 150, 18], ['bank', 5, 60, 35], ['loiter', 20, 1000, 75], ['climb', 3, 60, 20], ['windFrom', 0, 360, 0], ['wind', 0, 100, 0], ['endure', 0, 1000, 0], ['weight', 300, 3000, 950], ['packs', 1, 6, 2], ['mah', 300, 10000, 1300], ['amps', 1, 30, 5]])
   opt[k] = Number.isFinite(opt[k]) ? Math.min(hi, Math.max(lo, opt[k])) : def;
 if (typeof doc.name !== 'string' || typeof doc.id !== 'string' || typeof doc.want !== 'string' || !Number.isFinite(doc.base)) Object.assign(doc, { name: '', id: '', base: 0, snap: '', want: '' });
 const undo = [], redo = [];
@@ -809,6 +809,28 @@ const deg = (d) => String(Math.round(d) % 360).padStart(3, '0') + '°';
 const unlen = (v) => (imp() ? v / 3.28084 : v);
 const unspd = (v) => (imp() ? v / 2.23694 : v / 3.6);
 
+const perf = () => (opt.aircraft === 'altus' && res.legs.length ? C.perform(plan, res, { ...sums(), weight: opt.weight, packs: opt.packs, mah: opt.mah, amps: opt.amps }) : null);
+// Share of the battery the flight takes (1 = all there is to use), or null when there is nothing to go on.
+const battery = (p) => (p ? p.used : opt.endure > 0 ? res.time / (opt.endure * 60) : null);
+const pct = (used) => Math.round(used * 100);
+const fmtV = (ms) => Math.round(CV.spd(ms)) + ' ' + UN.spd();
+// Whether the aircraft itself can fly what has been drawn.
+function airChecks(p, add) {
+  const list = (set) => [...set].sort((a, b) => a - b).map((i) => (i >= 0 ? i + 1 : C.endOf(plan) ? 'the end point' : 'the way home')).join(', ');
+  if (p.mass > p.maxMass) add('hit', `${Math.round(p.mass * 1000)} g is over the ${p.name}'s ${p.maxMass * 1000} g take-off limit`);
+  if (p.speed !== 'ok') add(p.speed, opt.speed > p.fastest ? `${fmtV(opt.speed)} is faster than the ${p.name} can fly (${fmtV(p.fastest)})`
+    : `${fmtV(opt.speed)} is ${p.speed === 'hit' ? 'too slow' : 'close to stalling'}: in a ${opt.bank}° turn the ${p.name} needs at least ${fmtV(p.slowest)}`);
+  if (p.climb.hit.size) add('hit', `The ${p.name} cannot climb that fast (about ${fmtH(p.climbMax)} a second at most) on the way to: ${list(p.climb.hit)}`);
+  if (p.climb.low.size) add('low', `A hard climb, near the ${p.name}'s limit, on the way to: ${list(p.climb.low)}`);
+  if (p.dive.hit.size) add('hit', `Far too steep to come down without diving, on the way to: ${list(p.dive.hit)}`);
+  if (p.dive.low.size) add('low', `Steeper than it glides with the motors off, so it will speed up, on the way to: ${list(p.dive.low)}`);
+  if (p.turns.size) add('low', `Too tight to turn${opt.wind > 0 ? ' in this wind' : ''} at ${opt.bank}° of bank: it will swing wide at ${list(p.turns)}`);
+  if (p.circles) add('low', `The ${p.circles.what === 'hold' ? 'holding pattern' : 'circle'} needs ${Math.round(p.circles.need)}° of bank${opt.wind > 0 ? ' downwind' : ''}, more than ${opt.bank}°. ${p.circles.what === 'hold' ? 'Make it at least ' + fmtH(p.circles.fits * 2) + ' wide.' : 'Use a radius of at least ' + fmtH(p.circles.fits) + '.'}`);
+  if (p.used > 1) add('hit', `The flight needs about ${p.wh.toFixed(0)} Wh and the batteries have ${p.usableWh.toFixed(0)} Wh to use`);
+  else if (p.used > 0.75) add('low', `The flight uses ${pct(p.used)}% of the usable battery: less than a quarter in reserve`);
+  add('note', `${p.name} at ${Math.round(p.mass * 1000)} g on ${opt.packs} × ${opt.mah} mAh 4S: about ${Math.round(p.cruiseMin)} min or ${fmtD(p.cruiseKm * 1000)} of still-air cruise, keeping a fifth of the charge. Estimates: compare with a real flight, and expect less in the cold.`);
+}
+
 // What a crew would want pointed out before flying: worst first. [level, text], level = hit | low | note
 function checks() {
   const out = [], add = (level, text) => out.push([level, text]);
@@ -824,7 +846,9 @@ function checks() {
   const steep = (kind) => res.per.map((p, i) => (p.steep === kind ? i + 1 : 0)).filter(Boolean).join(', ');
   if (steep('climb')) add('low', `Climb steeper than ${opt.climb}° on the way to: ${steep('climb')}`);
   if (steep('descent')) add('low', 'Steep descent on the way to: ' + steep('descent'));
-  if (opt.endure > 0) {
+  const p = perf();
+  if (p) airChecks(p, add);
+  else if (opt.endure > 0) {
     const used = res.time / (opt.endure * 60);
     if (used > 1) add('hit', `The flight takes ${fmtT(res.time)}, longer than the battery's ${opt.endure} min`);
     else if (used > 0.75) add('low', `The flight uses ${Math.round(used * 100)}% of the battery: less than a quarter in reserve`);
@@ -858,7 +882,7 @@ function drawList() {
     else { verdict = 'Route checks out'; cls = 'ok'; }
   }
   $('planverdict').textContent = verdict; $('planverdict').className = 'chip ' + cls;
-  const n = res.route.items.length, batt = opt.endure > 0 ? ` · ${Math.round(res.time / (opt.endure * 60) * 100)}% battery` : '';
+  const n = res.route.items.length, used = battery(perf()), batt = used != null ? ` · ${pct(used)}% battery` : '';
   $('plansum').textContent = res.legs.length ? `${fmtD(res.length)} · ${fmtT(res.time)}${res.route.laps === 0 ? ' per lap' : ''}${batt} · lowest ${fmtH(res.minClear)} · ${n}/${MAX_WPS} INAV waypoints` : '';
   setHTML($('planchecks'), list.length ? list.map(([l, t]) => `<li class="${l}">${esc(t)}</li>`).join('') : `<li class="note">${res.legs.length ? 'Nothing to report.' : 'Appears once there is a route.'}</li>`);
   drawItem(); drawWaypoints();
@@ -1488,6 +1512,8 @@ function initSliders() {
   for (const id in SLIDERS) {
     const box = $(id), label = box.parentElement, r = document.createElement('input');
     r.type = 'range'; r.id = id + 'r'; r.setAttribute('aria-label', label.textContent.trim());
+    // the words and their unit stay together; only the box and the slider are laid out beside them
+    const words = document.createElement('span'); while (label.firstChild !== box) words.append(label.firstChild); label.prepend(words);
     label.classList.add('slide'); box.after(r);
     r.oninput = () => { box.value = r.value; box.onchange(); };
   }
@@ -1516,6 +1542,9 @@ function syncControls() {
   const set = (id, v) => { if (document.activeElement !== $(id)) $(id).value = v; };
   set('planalt', Math.round(CV.len(opt.alt))); set('planmin', Math.round(CV.len(opt.clear))); set('planspd', Math.round(CV.spd(opt.speed)));
   set('planbank', opt.bank); set('planloiter', Math.round(CV.len(opt.loiter))); set('planclimb', opt.climb); set('planwdir', Math.round(opt.windFrom)); set('planwspd', Math.round(CV.spd(opt.wind))); set('planendure', opt.endure || '');
+  set('planaircraft', opt.aircraft); set('planweight', opt.weight); set('planpacks', opt.packs); set('planmah', opt.mah); set('planamps', opt.amps);
+  for (const e of document.querySelectorAll('.planair')) e.style.display = opt.aircraft === 'altus' ? '' : 'none';
+  $('planendure').parentElement.style.display = opt.aircraft === 'altus' ? 'none' : '';
   set('planadd', adding); set('planend', plan.rth ? (plan.land ? 'land' : 'home') : plan.end || placingEnd ? (plan.land ? 'pointland' : 'point') : 'circle'); set('planlaps', plan.laps === 0 ? '' : plan.laps);
   $('planend').disabled = plan.wps.some((w) => kindOf(w) === 'approach');
   $('plansmooth').textContent = 'Smooth turns: ' + (plan.smooth ? 'On' : 'Off'); $('plansmooth').classList.toggle('on', plan.smooth);
@@ -1540,6 +1569,11 @@ function initControls() {
   num('planalt', (v) => { opt.alt = clamp(unlen(v), 5, 6000); });
   num('planmin', (v) => { opt.clear = clamp(unlen(v), 0, 1000); });
   num('planspd', (v) => { opt.speed = clamp(unspd(v), 1, 150); });
+  $('planaircraft').onchange = () => { opt.aircraft = $('planaircraft').value; $('planaircraft').blur(); changed(); };
+  num('planweight', (v) => { opt.weight = clamp(Math.round(v), 300, 3000); });
+  num('planpacks', (v) => { opt.packs = clamp(Math.round(v), 1, 6); });
+  num('planmah', (v) => { opt.mah = clamp(Math.round(v), 300, 10000); });
+  num('planamps', (v) => { opt.amps = clamp(v, 1, 30); });
   num('planbank', (v) => { opt.bank = clamp(v, 5, 60); });
   num('planloiter', (v) => { opt.loiter = clamp(unlen(v), 20, 1000); });
   num('planclimb', (v) => { opt.climb = clamp(v, 3, 60); });
