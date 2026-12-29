@@ -200,3 +200,25 @@ test('a plain file with a timed hold, whole-route laps and a landing return is u
   assert.deepEqual([back.laps, back.land, back.rth, back.wps[1].kind, back.wps[1].time], [3, true, true, 'orbit', 45]);
   assert.equal(P.fromMission(P.toMission({ home, wps: plan.wps, rth: false, laps: 0 }).replace(/<!--.*-->/, '')).plan.laps, 0);
 });
+
+test('a height circle takes a climb or descent that is too steep for the leg', () => {
+  const C = require('../plan-core.js'), home = { lat: 61.2, lon: -149.9 }, flat = () => 0;
+  const north = (d, alt, more) => ({ ...C.offset(home, 0, d), alt, ...more });
+  const opt = { speed: 18, bank: 35, loiter: 75, climb: 20 };
+  for (const [from, to] of [[60, 260], [200, 60]]) {
+    const straight = { home, wps: [north(600, from), north(800, to)], rth: true };
+    const r0 = C.analyse(straight, flat, 30, 30, opt);
+    assert.ok(r0.per[1].steep);
+    const circled = { home, wps: [straight.wps[0], { ...(to > from ? straight.wps[0] : straight.wps[1]), alt: to, kind: 'spiral' }, straight.wps[1]], rth: true };
+    const r = C.analyse(circled, flat, 30, 30, opt), p = C.perform(circled, r, { ...opt, weight: 900 });
+    assert.deepEqual(r.per.map((x) => x.steep), ['', '', '']);
+    assert.deepEqual([p.climb.hit.size, p.climb.low.size, p.dive.hit.size, p.dive.low.size], [0, 0, 0, 0]);
+    const ring = r.route.items.filter((x) => x.item === 1);
+    assert.ok(ring.length >= 17, 'more than one turn: ' + ring.length);
+    assert.equal(ring[0].alt, from); assert.equal(ring[ring.length - 1].alt, to);
+  }
+  // straight from the launch it does not circle at ground level
+  const first = C.compile({ home, wps: [north(225, 150, { kind: 'spiral' })], rth: true }, opt).items;
+  assert.ok(first[0].alt > 15 && first[first.length - 2].alt === 150, String(first[0].alt));
+  assert.equal(C.clean(north(1, 1, { kind: 'spiral', side: -1 })).side, -1);
+});

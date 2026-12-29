@@ -30,6 +30,8 @@ const KINDS = {
     width: { label: 'Width', type: 'len', def: 200, min: 60, max: 5000 },
     side: { label: 'Turns', type: 'side', def: 1 },
     laps: { label: 'Laps', type: 'int', def: 2, min: 1, max: 100 } } },
+  spiral: { name: 'Climb or descent circle', tag: 'Height circle', fields: {
+    side: { label: 'Turns', type: 'side', def: 1 } } },
   survey: { name: 'Survey grid', tag: 'Survey', fields: {
     course: { label: 'Track course', type: 'deg', def: 0 },
     len: { label: 'Track length', type: 'len', def: 800, min: 50, max: 20000 },
@@ -122,6 +124,22 @@ function shape(w) {
   return { pts: [P(at)] };
 }
 
+// The circles of a 'spiral' item: arrive at the height the route already has, then go round, gaining or losing height
+// evenly, until at the item's own. As many turns as that takes at an easy rate. `before` is where the flight comes from.
+function spiralPoints(w, before, home, opt) {
+  const speed = opt.speed || 18, r = opt.loiter || 75, at = { lat: w.lat, lon: w.lon }, side = field(w, 'side');
+  const from = before && metres(at, before) > 1 ? bearing(at, before) : before?.from ?? 180;
+  let alt = before ? before.alt : w.alt;
+  // straight from the launch: climb gently on the way to the circle, not round it at ground level
+  if (before && home && before.alt === 0 && metres(home, before) < 1) alt = Math.min(w.alt, metres(home, offset(at, from, r)) * 0.14);
+  const rise = w.alt - alt, lim = vsLimits({ speed, weight: opt.weight, amps: opt.amps });
+  const blow = opt.wind?.at ? opt.wind.at(w.lat, w.lon, w.alt).speed : opt.wind?.speed || 0; // downwind, there is less time for it
+  const angle = rise > 0 ? Math.min(12, (opt.climb || 20) * 0.9) : 10;
+  const rate = Math.max(0.5, Math.min(rise > 0 ? lim.climbLow * 0.6 : lim.diveLow * 0.7, speed * Math.tan(angle * RAD)) * speed / (speed + blow));
+  const turns = clampN(Math.ceil(Math.abs(rise) / (rate * 2 * Math.PI * r / speed)), 1, 12), n = turns * 8;
+  return Array.from({ length: n + 1 }, (_, j) => ({ ...offset(at, from + side * j * 45, r), alt: Math.round((alt + rise * j / n) * 10) / 10 }));
+}
+
 // Replace a sharp corner between `a`, `b` and `c` with points round an arc of radius `r` (a fly-by turn, as an airliner's
 // navigator flies it). Returns null where there is no room or no need. Never uses more than 45% of either leg.
 function flyBy(a, b, c, r) {
@@ -168,11 +186,11 @@ function compile(plan, opt = {}) {
     s.pts.forEach((p, j) => {
       const list = arcs.get(k++);
       if (p.jump) { items.push({ action: 'JUMP', lat: 0, lon: 0, alt: 0, p1: firstItem + p.jump.to + 1, p2: p.jump.times, item: i }); extra += p.jump.times; return; }
-      const points = list || [p];
+      const points = kindOf(wps[i]) === 'spiral' ? spiralPoints(wps[i], prev && { lat: prev.lat, lon: prev.lon, alt: prev.alt, from: path.length ? bearing(prev, path[path.length - 1].a) : null }, home, opt) : list || [p];
       points.forEach((q, n) => {
         items.push({ action: p.action || 'WAYPOINT', lat: q.lat, lon: q.lon, alt: q.alt, p1: p.p1 || 0, p2: 0, item: i }); counts[i]++;
         // "reached" is the middle of a rounded corner, or an item's own point
-        const reached = kindOf(wps[i]) === 'wp' || kindOf(wps[i]) === 'over' ? n === Math.floor(points.length / 2) : j === 0 && kindOf(wps[i]) !== 'approach';
+        const reached = kindOf(wps[i]) === 'wp' || kindOf(wps[i]) === 'over' ? n === Math.floor(points.length / 2) : kindOf(wps[i]) === 'spiral' ? n === points.length - 1 : j === 0 && kindOf(wps[i]) !== 'approach';
         fly({ lat: q.lat, lon: q.lon, alt: q.alt }, i, reached || (kindOf(wps[i]) === 'approach' && p.action === 'LAND'));
       });
       if (p.action === 'POSHOLD_TIME') { const hold = prev; circle(hold, i, 1); prev = hold; }
@@ -452,7 +470,7 @@ function perform(plan, res, cfg = {}, air = ALTUS) {
       else if (-vz > sink * 2) out.dive.hit.add(leg.to); else if (-vz > sink) out.dive.low.add(leg.to);
     }
     if (leg.after) continue;
-    const circling = kind === 'orbit' || kind === 'race';
+    const circling = kind === 'orbit' || kind === 'race' || kind === 'spiral';
     energy += (clampN(motor(circling ? load : 1) + mass * G * vz / air.eta, air.idle, air.maxPower) + extra) * leg.time; timed += leg.time;
   }
   const watts = timed ? energy / timed : level();
@@ -466,12 +484,12 @@ function perform(plan, res, cfg = {}, air = ALTUS) {
   const needs = (radius, blow) => Math.atan((speed + blow) ** 2 / (G * radius)) / RAD;
   const circle = (what, radius, at) => { const blow = blowAt(at), need = needs(radius, blow); if (need > bank + 2 && !(out.circles && out.circles.need >= need)) out.circles = { what, need, radius, fits: (speed + blow) ** 2 / (G * Math.tan(bank * RAD)) }; };
   plan.wps.forEach((w, i) => {
-    if (kindOf(w) === 'orbit' || (res.route.circles && i === plan.wps.length - 1 && !endOf(plan))) circle('circle', loiter, w);
+    if (kindOf(w) === 'orbit' || kindOf(w) === 'spiral' || (res.route.circles && i === plan.wps.length - 1 && !endOf(plan))) circle('circle', loiter, w);
     if (kindOf(w) === 'race') circle('hold', field(w, 'width') / 2, w);
   });
   if (res.route.circles && endOf(plan)) circle('circle', loiter, endOf(plan));
   const pts = plan.home ? [{ lat: plan.home.lat, lon: plan.home.lon, to: -1 }] : [];
-  plan.wps.forEach((w, i) => { for (const p of shape(w).pts) if (!p.jump) pts.push({ lat: p.lat, lon: p.lon, alt: p.alt, to: i, hold: kindOf(w) === 'race' }); });
+  plan.wps.forEach((w, i) => { for (const p of shape(w).pts) if (!p.jump) pts.push({ lat: p.lat, lon: p.lon, alt: p.alt, to: i, hold: kindOf(w) === 'race' || kindOf(w) === 'spiral' }); });
   const end = endOf(plan);
   if (end) pts.push({ ...end, to: -1 }); else if (plan.rth && plan.home) pts.push({ ...plan.home, to: -1 });
   for (let i = 1; i < pts.length - 1; i++) {

@@ -836,6 +836,36 @@ function radioChecks(add) {
   if (s.far > RANGE.control) add(s.far > RANGE.video ? 'hit' : 'low', `${fmtD(s.far)} from launch: range-check the ELRS 2.4 GHz link, and set what the aircraft does if it is lost`);
   if (s.far > 800) add('note', `The route goes ${fmtD(s.far)} out. Goggles are not line of sight: have someone who can see the aircraft beside you.`);
 }
+// Where the route is too steep, either way of measuring it, and circles could take up the height instead.
+function steepLegs(p) {
+  const found = new Map(), end = C.endOf(plan), n = plan.wps.length;
+  const note = (to, up) => {
+    const i = to >= 0 ? to : end ? n : -1;
+    if (i < 0 || (plan.wps[i] && kindOf(plan.wps[i]) === 'spiral')) return; // the way home keeps its height
+    const target = plan.wps[i] || end, last = plan.wps[i - 1];
+    if (last && kindOf(last) === 'spiral' && Math.abs(last.alt - target.alt) < 1) return; // already circles
+    found.set(i, { i, up, name: i < n ? i + 1 : 'the end point' });
+  };
+  res.per.forEach((q, i) => q.steep && note(i, q.steep === 'climb'));
+  if (p) for (const [set, up] of [[p.climb.hit, true], [p.climb.low, true], [p.dive.hit, false], [p.dive.low, false]]) for (const to of set) note(to, up);
+  return [...found.values()].sort((a, b) => a.i - b.i);
+}
+// Put a height circle before item `i`: climbing is done where the leg starts, coming down where it ends.
+function addCircle({ i, up }) {
+  const target = plan.wps[i] || C.endOf(plan), last = plan.wps[i - 1];
+  if (!target || !plan.home) return;
+  remember();
+  if (last && kindOf(last) === 'spiral') last.alt = target.alt; // its height was changed since: follow it
+  else {
+    const first = plan.wps[i] ? C.shape(target).pts[0] : target;
+    const at = !up ? first : last || C.offset(plan.home, bearing(plan.home, first), opt.loiter + 150);
+    plan.wps.splice(i, 0, { lat: at.lat, lon: at.lon, alt: target.alt, kind: 'spiral', side: 1 });
+    sel = i;
+  }
+  $('planitem')._h = null;
+  changed();
+  say(up ? 'The height is now gained in circles. Drag the circle to move it.' : 'The height is now lost in circles. Drag the circle to move it.', 6000);
+}
 const legNames = (set) => [...set].sort((a, b) => a - b).map((i) => (i >= 0 ? i + 1 : C.endOf(plan) ? 'the end point' : 'the way home')).join(', ');
 // Share of the battery the flight takes (1 = all there is to use), or null when there is nothing to go on.
 const battery = (p) => (p ? p.used : opt.endure > 0 ? res.time / (opt.endure * 60) : null);
@@ -880,6 +910,7 @@ function checks() {
     if (used > 1) add('hit', `The flight takes ${fmtT(res.time)}, longer than the battery's ${opt.endure} min`);
     else if (used > 0.75) add('low', `The flight uses ${Math.round(used * 100)}% of the battery: less than a quarter in reserve`);
   }
+  for (const f of steepLegs(p)) out.push(['fix', f.up ? `Climb in circles to ${f.name}` : `Come down in circles at ${f.name}`, f]);
   plan.wps.forEach((w, i) => {
     if (kindOf(w) !== 'approach') return;
     const g = groundAt(w.lat, w.lon);
@@ -898,11 +929,13 @@ function checks() {
   if (plan.wps.some((w) => kindOf(w) === 'orbit') || res.route.circles) add('note', `Circles are drawn at ${fmtH(opt.loiter)} radius. Match it to nav_fw_loiter_radius on the aircraft.`);
   if (plan.smooth && res.route.items.length) add('note', 'Turns are rounded with extra waypoints, so leave nav_fw_wp_turn_smoothing OFF.');
   if (plan.wps.some((w) => kindOf(w) === 'approach')) add('note', 'What LAND does depends on the flight controller setup. Test it high up and be ready to take over.');
-  return out.sort((a, b) => ['hit', 'low', 'note'].indexOf(a[0]) - ['hit', 'low', 'note'].indexOf(b[0]));
+  return out.sort((a, b) => ['fix', 'hit', 'low', 'note'].indexOf(a[0]) - ['fix', 'hit', 'low', 'note'].indexOf(b[0]));
 }
 
+let offers = [];
 function drawList() {
-  const list = checks(), bad = list.filter((c) => c[0] !== 'note');
+  const list = checks(), bad = list.filter((c) => c[0] === 'hit' || c[0] === 'low');
+  offers = list.filter((c) => c[0] === 'fix').map((c) => c[2]);
   let verdict = 'Add a launch point and waypoints', cls = '';
   if (res.legs.length) {
     if (bad.some((c) => c[0] === 'hit')) { verdict = 'Do not fly: see the flight check'; cls = 'hit'; }
@@ -913,7 +946,7 @@ function drawList() {
   $('planverdict').textContent = verdict; $('planverdict').className = 'chip ' + cls;
   const n = res.route.items.length, used = battery(perf()), batt = used != null ? ` · ${pct(used)}% battery` : '';
   $('plansum').textContent = res.legs.length ? `${fmtD(res.length)} · ${fmtT(res.time)}${res.route.laps === 0 ? ' per lap' : ''}${batt} · lowest ${fmtH(res.minClear)} · ${n}/${MAX_WPS} INAV waypoints` : '';
-  setHTML($('planchecks'), list.length ? list.map(([l, t]) => `<li class="${l}">${esc(t)}</li>`).join('') : `<li class="note">${res.legs.length ? 'Nothing to report.' : 'Appears once there is a route.'}</li>`);
+  setHTML($('planchecks'), list.length ? list.map(([l, t, f]) => (l === 'fix' ? `<li class="fix"><button data-circle="${f.i}">${esc(t)}</button></li>` : `<li class="${l}">${esc(t)}</li>`)).join('') : `<li class="note">${res.legs.length ? 'Nothing to report.' : 'Appears once there is a route.'}</li>`);
   drawItem(); drawWaypoints();
   if (document.activeElement?.tagName === 'INPUT' && $('planrows').contains(document.activeElement)) return; // do not rebuild a box the pilot is typing in
   setHTML($('planrows'), rows(true) || '<tr><td colspan="9" class="mute">Click the map or the 3D view. The first click sets the launch point; each one after that adds a waypoint. Pick a pattern under “Click adds” to place one.</td></tr>');
@@ -1624,6 +1657,7 @@ function initControls() {
   $('planlaps').onchange = () => { remember(); const v = $('planlaps').value; plan.laps = v === '' || +v <= 0 ? 0 : clamp(Math.round(+v), 1, 100); $('planlaps').blur(); changed(); };
   $('plansmooth').onclick = () => { remember(); plan.smooth = !plan.smooth; changed(); };
   $('plantool').onchange = () => { const v = $('plantool').value; $('plantool').value = ''; $('plantool').blur(); tool(v); };
+  $('planchecks').addEventListener('click', (e) => { const b = e.target.closest('button[data-circle]'), f = b && offers.find((o) => o.i === +b.dataset.circle); if (f) addCircle(f); });
   $('planitem').addEventListener('change', editItem);
   $('planitem').addEventListener('input', editItem);
   $('planitem').addEventListener('click', (e) => { const b = e.target.closest('button[data-v]'); if (!b) return; if (b.dataset.f === 'land') { $('planitem')._h = null; return setFinish(+b.dataset.v ? 'pointland' : 'point'); } if (!plan.wps[sel]) return; remember(); setField(plan.wps[sel], b.dataset.f, +b.dataset.v); $('planitem')._h = null; changed(); });

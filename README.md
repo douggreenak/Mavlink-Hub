@@ -488,6 +488,11 @@ Choose one under **Click adds**, then click where it goes.
   power used at other speeds and the glide are **estimates**: correct *Take-off weight* and *Amps at cruise* from your
   own aircraft, and treat the results as a guide rather than a promise.
 
+### Climbs and descents that are too steep
+
+The flight check offers to take up the height in circles instead: climbing where the leg starts, or coming down where it
+ends. This adds a *Climb or descent circle* item, flown as ordinary INAV waypoints, which can be moved like any other.
+
 ### Simulator
 
 *Simulate* flies the route in 3D View with weight to it: a hand launch, momentum in turns and climbs, and the wind. The
