@@ -17,7 +17,8 @@ const sums = () => ({ speed: opt.speed, bank: opt.bank, loiter: opt.loiter, clim
 let adding = 'wp';          // what the next click places
 let placingEnd = false;     // the next click says where the flight finishes
 // Which saved plan on the hub this route came from: its name, version stamp, and the route as it was saved.
-const doc = { name: '', id: '', base: 0, snap: '' };
+// `want` is the name it should be saved under: it differs from `name` until a new or changed name has been saved.
+const doc = { name: '', id: '', base: 0, snap: '', want: '' };
 try { const s = JSON.parse(localStorage.getItem('plan') || '{}'); if (s.plan) Object.assign(plan, s.plan); if (s.opt) Object.assign(opt, s.opt); if (s.doc) Object.assign(doc, s.doc); } catch (e) {}
 // a damaged saved route must not take the whole tab down with it
 if (!Array.isArray(plan.wps) || !plan.wps.every((w) => w && Number.isFinite(w.lat) && Number.isFinite(w.lon) && Number.isFinite(w.alt))) plan.wps = [];
@@ -27,13 +28,15 @@ const undo = [], redo = [];
 let redoFor = '';           // the route that the redo steps follow on from
 const picked = new Set();   // waypoints selected together (the objects themselves, so they stay selected when reordered)
 let saved = [];             // the hub's list of saved plans
+let choosing = true;        // the list of plans is showing, not a plan
+let fitNext = false;        // frame the route once the views are on screen
 let sel = -1;               // selected waypoint, -2 = the launch point, -3 = the end point
 let res = C.analyse(plan, () => null);
 let dirty3d = true, dirtyAll = true;
 
 const snapshot = () => JSON.stringify(plan);
 const remember = (s = snapshot()) => { if (undo.at(-1) !== s) undo.push(s); if (undo.length > 60) undo.shift(); };
-function changed() { dirtyAll = true; if (redo.length && snapshot() !== redoFor) redo.length = 0; try { localStorage.setItem('plan', JSON.stringify({ plan, opt, doc })); } catch (e) {} }
+function changed() { dirtyAll = true; autosaveSoon(); if (redo.length && snapshot() !== redoFor) redo.length = 0; try { localStorage.setItem('plan', JSON.stringify({ plan, opt, doc })); } catch (e) {} }
 
 // Height above sea level from the dashboard's elevation tiles (the sea is flat: depths are not ground).
 const groundAt = (lat, lon) => { const v = demSample(lat, lon); return v == null ? null : Math.max(v, 0); };
@@ -414,7 +417,7 @@ async function fetchCloud(ids) {
     if (r.status === 409 && r.differs && confirm('This hub has its own version of that plan. Replace it with the one from the cloud?')) r = await hub('/cloud/get', { id, overwrite: true });
     if (r.status !== 200) { if (!r.differs) notes.push(r.error || 'A plan could not be downloaded'); continue; }
     got++;
-    if (doc.id === r.id && !unsaved()) { $('planlist').value = r.id; await openPlan(); } // the one on screen: show the new version
+    if (doc.id === r.id && !unsaved() && !choosing) await openPlan(r.id); // the one on screen: show the new version
     if ($('cloudmaps').checked) { const why = await saveMaps(r); if (why) notes.push(why); }
   }
   cloudBusy = false;
@@ -424,17 +427,10 @@ async function fetchCloud(ids) {
 
 // ---- Saved plans, kept in files on the hub computer ----
 const unsaved = () => (plan.home || plan.wps.length ? snapshot() !== doc.snap : false);
-function drawSaved() {
-  const list = $('planlist'), pick = list.value || doc.id;
-  list.innerHTML = saved.length
-    ? saved.map((p) => `<option value="${p.id}">${esc(p.name)} · ${p.waypoints} wp · ${new Date(p.updated).toLocaleDateString()}</option>`).join('')
-    : '<option value="">No saved plans yet</option>';
-  if (saved.some((p) => p.id === pick)) list.value = pick;
-  $('planopen').disabled = $('plandel').disabled = !saved.length;
-}
-function drawState() {
-  $('planstate').textContent = unsaved() ? (doc.name ? 'Unsaved changes' : 'Not saved') : doc.snap && (plan.home || plan.wps.length) ? 'Saved ' + WHERE : '';
-}
+const hasRoute = () => !!(plan.home || plan.wps.length);
+const planName = () => doc.want || doc.name;
+const lower = (s) => s.toLowerCase();
+let saving = null, saveTimer = 0, saveError = '';
 async function hub(url, body) {
   try {
     const r = await fetch(url, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hub': '1' }, body: JSON.stringify(body) } : undefined);
@@ -443,47 +439,141 @@ async function hub(url, body) {
 }
 async function refreshSaved() {
   const r = await hub('/plans');
-  if (!r.plans) return;
+  if (!r.plans) { if (!saved.length) $('pickcount').textContent = r.error || ''; return; }
   saved = r.plans; if ($('plandir')) $('plandir').textContent = 'Saved plans are files on the hub computer, in ' + r.dir + '.';
-  drawSaved();
+  drawPicker();
 }
-async function savePlan() {
+function drawState() {
+  $('planstate').textContent = !planName() ? (hasRoute() ? 'Not saved: give it a name' : '') : saving ? 'Saving…' : saveError ? saveError
+    : !hasRoute() ? 'Saves by itself once there is a route' : unsaved() || lower(planName()) !== lower(doc.name) ? 'Unsaved changes' : 'Saved ' + WHERE;
+}
+// A plan with a name saves itself a moment after the last change.
+function autosaveSoon(wait = 1200) {
+  clearTimeout(saveTimer);
+  if (planName()) saveTimer = setTimeout(autosave, wait);
+}
+// `ask`: the pilot pressed Save, so a plan in the way may be replaced if they say so. Returns true once all is saved.
+async function save(ask) {
+  while (saving) await saving;
+  const name = planName();
+  if (!name || !hasRoute()) return false;
+  const renamed = lower(name) !== lower(doc.name);
+  if (!renamed && !unsaved() && name === doc.name) return true;
+  const old = { id: doc.id, base: doc.base, name: doc.name }, snap = snapshot();
+  const body = { name, ...JSON.parse(snap), base: renamed ? 0 : doc.base };
+  let done; saving = new Promise((f) => (done = f)); drawState();
+  try {
+    let r = await hub('/plans', body);
+    if (r.status === 409 && r.updated && ask && confirm(`"${r.name}" is already saved ${WHERE} (${new Date(r.updated).toLocaleString()}). Replace it?`)) r = await hub('/plans', { ...body, overwrite: true });
+    if (r.status !== 200) {
+      saveError = r.status === 409 && r.updated ? (renamed ? 'Not saved: another plan has that name' : 'Not saved: changed somewhere else. Press Save to choose') : 'Not saved. ' + (r.error || 'It was not accepted');
+      if (!r.status || r.status >= 500) autosaveSoon(10000); // no connection: try again
+      return false;
+    }
+    saveError = '';
+    Object.assign(doc, { name: r.name, id: r.id, base: r.updated, snap, want: doc.want === name ? '' : doc.want });
+    if (document.activeElement !== $('planname')) $('planname').value = planName();
+    // renamed: the copy under the old name goes, unless someone else has changed it since
+    if (old.id && old.id !== r.id) {
+      const list = await hub('/plans');
+      if (list.plans?.some((p) => p.id === old.id && p.updated === old.base)) await hub('/plans/delete', { id: old.id });
+    }
+    try { localStorage.setItem('plan', JSON.stringify({ plan, opt, doc })); } catch (e) {}
+    refreshSaved();
+    return true;
+  } finally {
+    saving = null; done(); dirtyAll = true; drawState();
+    if (snapshot() !== snap) autosaveSoon();
+  }
+}
+const autosave = () => save(false);
+function savePlan() {
+  commitName();
+  if (!planName()) { $('planname').focus(); return say('Give the plan a name first'); }
+  if (!hasRoute()) return say('There is nothing to save yet');
+  return save(true);
+}
+// The name box was finished with (not on every letter typed, which would save a plan for each).
+function commitName() {
   const name = $('planname').value.trim();
-  if (!name) { $('planname').focus(); return say('Give the plan a name first'); }
-  if (!plan.home && !plan.wps.length) return say('There is nothing to save yet');
-  const snap = snapshot(), body = { name, ...JSON.parse(snap), base: name.toLowerCase() === doc.name.toLowerCase() ? doc.base : 0 };
-  $('plansave').disabled = true;
-  let r = await hub('/plans', body);
-  if (r.status === 409 && r.updated && confirm(`"${r.name}" is already saved ${WHERE} (${new Date(r.updated).toLocaleString()}). Replace it?`)) r = await hub('/plans', { ...body, overwrite: true });
-  $('plansave').disabled = false;
-  if (r.status !== 200) return r.status === 409 && r.updated ? undefined : say('Not saved. ' + (r.error || 'The hub did not accept it'), 8000);
-  Object.assign(doc, { name: r.name, id: r.id, base: r.updated, snap });
-  $('planname').value = r.name; say('Saved "' + r.name + '" ' + WHERE);
-  changed(); await refreshSaved(); $('planlist').value = r.id;
+  if (!name) { $('planname').value = planName(); return; }
+  if (name === planName()) return;
+  doc.want = name; saveError = ''; changed(); autosaveSoon(0);
 }
-const mayDiscard = () => !unsaved() || confirm('The route on screen has changes that are not saved. Discard them?');
-async function openPlan() {
-  const id = $('planlist').value;
-  if (!id || !mayDiscard()) return;
+// Before another plan takes the screen: save this one, or ask before losing it.
+async function mayLeave() {
+  if (!unsaved() && lower(planName()) === lower(doc.name)) return true;
+  if (!hasRoute()) return true;
+  if (planName() && await save(false)) return true;
+  return confirm('The route on screen has changes that are not saved. Discard them?');
+}
+function load(route, about) {
+  Object.assign(plan, { home: null, wps: [], end: null, rth: true, land: false, laps: 1, smooth: true }, route);
+  Object.assign(doc, { name: '', id: '', base: 0, want: '' }, about); doc.snap = doc.id ? snapshot() : '';
+  clearTimeout(saveTimer); saveError = ''; placingEnd = false; adding = 'wp'; undo.length = redo.length = 0; picked.clear(); sel = -1; $('planitem')._h = null;
+  $('planname').value = planName(); res = C.analyse(plan, groundAt, opt.clear, 30, sums()); changed();
+}
+async function openPlan(id) {
+  if (id === doc.id && unsaved()) return showPicker(false); // already on screen, with newer work than the saved copy
+  if (id !== doc.id && !(await mayLeave())) return;
   const r = await hub('/plans?id=' + id);
   if (r.status !== 200) { say(r.error || 'Could not open it', 8000); return refreshSaved(); }
-  remember();
-  Object.assign(plan, { home: r.home, wps: r.wps, end: C.cleanEnd(r.end), rth: r.rth, land: !!r.land, laps: r.laps ?? 1, smooth: !!r.smooth });
-  Object.assign(doc, { name: r.name, id: r.id, base: r.updated, snap: snapshot() });
-  $('planname').value = r.name; sel = -1; res = C.analyse(plan, groundAt, opt.clear, 30, sums()); frameRoute(); changed();
+  load({ home: r.home, wps: r.wps, end: C.cleanEnd(r.end), rth: r.rth, land: !!r.land, laps: r.laps ?? 1, smooth: !!r.smooth }, { name: r.name, id: r.id, base: r.updated });
+  showPicker(false); fitNext = true;
 }
-async function deletePlan() {
-  const p = saved.find((x) => x.id === $('planlist').value);
+async function newPlan(name) {
+  if (name && saved.some((p) => lower(p.name) === lower(name))) return say('You already have a plan with that name. Open it below, or use another name.', 6000);
+  if (!(await mayLeave())) return;
+  load({}, { want: name }); $('pickname').value = ''; showPicker(false);
+}
+async function copyPlan(id) {
+  const r = await hub('/plans?id=' + id);
+  if (r.status !== 200) return say(r.error || 'Could not copy it', 8000);
+  let name, n = 1;
+  do name = `${r.name.slice(0, 50)} copy${n++ > 1 ? ' ' + (n - 1) : ''}`; while (saved.some((p) => lower(p.name) === lower(name)));
+  const done = await hub('/plans', { ...r, name, base: 0 });
+  if (done.status !== 200) return say(done.error || 'Could not copy it', 8000);
+  refreshSaved();
+}
+async function deletePlan(id) {
+  const p = saved.find((x) => x.id === id);
   if (!p || !confirm(window.CLOUD ? `Delete "${p.name}" from the cloud?` : `Delete "${p.name}" from the hub? Every screen loses it.`)) return;
+  if (doc.id === p.id) clearTimeout(saveTimer);
+  while (saving) await saving;
   const r = await hub('/plans/delete', { id: p.id });
   if (r.status !== 200) return say(r.error || 'Could not delete it', 8000);
-  if (doc.id === p.id) Object.assign(doc, { id: '', base: 0, snap: '' }); // what is on screen is no longer saved anywhere
-  changed(); refreshSaved();
+  if (doc.id === p.id) load({}); // or it would save itself back again
+  refreshSaved();
 }
-function newPlan() {
-  if (!mayDiscard()) return;
-  remember(); placingEnd = false; Object.assign(plan, { home: null, wps: [], end: null, rth: true, land: false, laps: 1, smooth: true }); Object.assign(doc, { name: '', id: '', base: 0, snap: '' });
-  $('planname').value = ''; sel = -1; changed();
+
+// ---- The list of plans: where the Plan tab starts ----
+function drawPicker() {
+  const draft = hasRoute() && !doc.id; // work that has never been saved is not lost: it is offered here
+  $('pickcount').textContent = saved.length ? String(saved.length) : '';
+  const row = (id, name, about, more) => `<li data-id="${id}"><button class="open" data-a="open"><b>${esc(name)}</b><span>${about}</span></button>${more}</li>`;
+  setHTML($('picklist'), (draft ? row('', planName() || 'Route without a name', `${plan.wps.length} waypoints · not saved yet. Open it to carry on`, '') : '') +
+    saved.map((p) => row(p.id, p.name, `${p.waypoints} waypoint${p.waypoints === 1 ? '' : 's'} · changed ${new Date(p.updated).toLocaleString()}${p.id === doc.id && unsaved() ? ' · has changes not saved yet' : ''}`,
+      `<button class="chip" data-a="copy">Copy</button><button class="chip" data-a="del">Delete</button>`)).join('') || '<li class="mute small">No saved plans yet. Make your first one above.</li>');
+}
+function showPicker(on) {
+  choosing = on; $('plan').classList.toggle('choosing', on); closeMenu(); help(false);
+  if (on) { drawPicker(); refreshSaved(); refreshCloud(true); window.scrollTo(0, 0); }
+  else { shown = ''; dirtyAll = true; }
+}
+function initPicker() {
+  $('picknew').onsubmit = (e) => { e.preventDefault(); newPlan($('pickname').value.trim()); };
+  $('picklist').onclick = (e) => {
+    const b = e.target.closest('button[data-a]'); if (!b) return;
+    const id = b.closest('li').dataset.id, a = b.dataset.a;
+    if (a === 'del') deletePlan(id); else if (a === 'copy') copyPlan(id); else if (id) openPlan(id); else showPicker(false);
+  };
+  $('planback').onclick = async () => { commitName(); if (planName() && hasRoute()) await save(false); showPicker(true); };
+  $('planname').addEventListener('change', commitName);
+  $('planname').addEventListener('keydown', (e) => { if (e.key === 'Enter') { commitName(); e.target.blur(); } });
+  $('plansave').onclick = savePlan;
+  $('planname').value = planName();
+  autosaveSoon(); // changes from before a reload
+  drawPicker(); refreshSaved(); refreshCloud(true);
 }
 
 // Where the map was last looked at, so an empty plan opens there again.
@@ -1021,7 +1111,7 @@ function help(on) { $('planhelp').style.display = on ? 'flex' : 'none'; }
 function onKey(e) {
   const t = e.target, typing = /INPUT|SELECT|TEXTAREA/.test(t.tagName) && t.type !== 'range' && t.type !== 'checkbox', k = e.key.length === 1 ? e.key.toLowerCase() : e.key, mod = e.ctrlKey || e.metaKey;
   if (sim) return simKey(e, k);
-  if (view !== 'plan') return;
+  if (view !== 'plan' || choosing) return;
   if (mod && k === 's') { e.preventDefault(); t.blur?.(); return savePlan(); }
   if (k === 'Escape') { closeMenu(); help(false); if (typing) return t.blur(); picked.clear(); sel = -1; adding = 'wp'; placingEnd = false; dirtyAll = true; return; }
   if (typing || (t.type === 'range' && /^Arrow/.test(k))) return;
@@ -1273,12 +1363,10 @@ function syncControls() {
 
 function initControls() {
   const num = (id, f) => { $(id).onchange = () => { const v = +$(id).value; if ($(id).value !== '' && Number.isFinite(v)) f(v); $(id).blur(); changed(); }; };
-  $('planname').value = doc.name;
-  $('planname').addEventListener('keydown', (e) => { if (e.key === 'Enter') savePlan(); });
   $('cloudlist').addEventListener('click', (e) => { const id = e.target.dataset.id; if (id) fetchCloud([id]); });
   $('cloudall').onclick = () => fetchCloud((cloudView?.plans || []).filter((p) => p.status === 'new' || p.status === 'update').map((p) => p.id));
   $('cloudcheck').onclick = () => refreshCloud(true);
-  $('plansave').onclick = savePlan; $('planopen').onclick = openPlan; $('plandel').onclick = deletePlan; $('plannew').onclick = newPlan;
+  initPicker();
   window.addEventListener('hubplans', () => { refreshSaved(); refreshCloud(false); });
   num('planalt', (v) => { opt.alt = clamp(unlen(v), 5, 6000); });
   num('planmin', (v) => { opt.clear = clamp(unlen(v), 0, 1000); });
@@ -1460,6 +1548,7 @@ function frame(now) {
   if (view !== 'plan') { shown = ''; return; }
   if (!started) start();
   document.body.classList.add('planning');
+  if (choosing) return;
   $('plangrid').dataset.show = opt.show;
   // on a wide screen the map, height profile and side panel together fill the window exactly
   const work = $('planwork'), tall = window.innerWidth > 1000 ? Math.max(560, Math.round(window.innerHeight - work.getBoundingClientRect().top - window.scrollY - 12)) + 'px' : '';
@@ -1472,6 +1561,7 @@ function frame(now) {
     if (!org) { if (p) frameRoute(); else setOrigin(here[0], here[1]); }
     dirtyAll = true; refreshSaved(); refreshCloud(true);
   }
+  if (fitNext) { fitNext = false; frameRoute(); }
   const [w, h] = wsize(), dpr = window.devicePixelRatio || 1, mapbox = $('planmap').clientWidth + 'x' + $('planmap').clientHeight;
   if (mapbox !== fitted && pm) { fitted = mapbox; quiet = true; pm.invalidateSize(); quiet = false; }
   const look = [cfg.units, document.documentElement.dataset.mode, opt.show, w, h, !!(typeof Home !== 'undefined' && Home)].join();

@@ -432,6 +432,8 @@ On a wide screen the map, 3D view, height profile and route controls fit on one 
   Heights, distances and courses are set with sliders and compass dials.
 - **Simulate:** plays the route in 3D Vision with the flight display. It stops by itself if the aircraft sends telemetry.
 - **Keys:** press **?** for the list (undo and redo, save, delete, nudge, raise, views, simulate).
+- **Projects:** the Plan tab opens on your list of flight plans. Pick one, copy it, delete it or start a new one; **‹ All plans**
+  goes back. A plan with a name saves itself as you work.
 - **Finish:** return to launch (or land there), circle the last waypoint, or pick **Go to end point** or **Land at end point** and click
   where the flight should end. The end point is marked **E**.
 - **Add:** click either view. The first click sets the launch point (H); each one after that adds a waypoint.
@@ -439,8 +441,8 @@ On a wide screen the map, 3D view, height profile and route controls fit on one 
   Shift-drag it in 3D (on a touch screen, switch *Drag moves* to *Height*).
 - **Look around:** drag to turn, right-drag or two fingers to slide, scroll or pinch to zoom.
 - **Change:** select an item to set its type and settings under the map. Ctrl+Z undoes.
-- **Save:** name the route and press *Save to hub*. It is stored as a file on the hub computer, in the `plans` folder
-  of the hub's saved data, so every laptop and phone on the hub can open it.
+- **Save:** name the plan. It then saves itself (the *Save to hub* button does it at once). Each plan is a file on the hub
+  computer, in the `plans` folder of the hub's saved data, so every laptop and phone on the hub can open it.
 
 ### Patterns
 

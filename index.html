@@ -168,6 +168,10 @@ button.chip.warn{background:var(--warn);color:var(--owarn)}
 .leaflet-popup-content{font:400 13px/1.4 Roboto,"Segoe UI",system-ui,sans-serif}
 /* Plan tab */
 body.planning main{max-width:none}
+#plan.choosing>:not(#planpick),#plan:not(.choosing)>#planpick{display:none!important}
+#planpick{max-width:760px;margin:12px auto}#picknew{display:flex;gap:8px;flex-wrap:wrap}#picknew input{flex:1;min-width:180px;font-size:15px;padding:8px 12px}#planpick p{margin:8px 0 0}
+.picklist{list-style:none;margin:0;padding:0}.picklist li{display:flex;gap:8px;align-items:center;border-top:1px solid var(--out);padding:6px 0}.picklist li:first-child{border-top:0}
+.picklist .open{flex:1;min-width:0;text-align:left;font:inherit;color:inherit;background:none;border:0;border-radius:8px;padding:6px 8px;cursor:pointer;display:flex;flex-direction:column;gap:2px}.picklist .open:hover,.picklist .open:focus-visible{background:var(--pc);color:var(--opc)}.picklist .open b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.picklist .open span{font-size:12px;opacity:.75}
 .pgap{margin-left:auto}.ptop{padding-top:4px}.ptop .planname{width:240px}
 .pwork{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:12px;margin-bottom:16px}
 .pmain{display:flex;flex-direction:column;min-width:0;min-height:0}
@@ -303,13 +307,23 @@ body.simming #v3dWrap{height:calc(100vh - 260px)}
   <span id="simnext" class="small mute"></span><button class="chip" id="simexit" title="Esc">Back to plan</button>
  </div>
 </div>
-<div id="plan" class="view">
+<div id="plan" class="view choosing">
+ <div id="planpick">
+  <div class="card"><h2>New flight plan</h2>
+   <form id="picknew"><input type="text" class="planname" id="pickname" maxlength="60" placeholder="Name it, e.g. River loop" aria-label="Name of the new plan" autocomplete="off"><button class="chip on">Create</button></form>
+   <p class="mute small">A plan with a name saves itself as you work. Leave the name empty to try something out first.</p></div>
+  <div class="card"><h2>Your flight plans<span id="pickcount" class="mute small"></span></h2><ul id="picklist" class="picklist"></ul></div>
+   <div class="card" id="cloudcard" style="display:none"><h2>Cloud flight plans</h2>
+    <p class="small" id="cloudmsg"></p>
+    <ul id="cloudlist" class="cloudlist"></ul>
+    <div id="cloudbar"><div class="pbtns"><button class="chip on" id="cloudall">Download all new</button><button class="chip" id="cloudcheck">Check again</button></div>
+     <label class="small pcheck"><input type="checkbox" id="cloudmaps" checked> Also save maps, terrain and airspace</label><span id="cloudwhen" class="mute small"></span></div>
+   </div>
+ </div>
  <div class="mrow ptop">
-  <input type="text" class="planname" id="planname" maxlength="60" placeholder="Plan name, e.g. River loop" aria-label="Plan name" autocomplete="off">
-  <button class="chip on" id="plansave">Save to hub</button><span id="planstate" class="mute small"></span>
-  <span class="pgap"></span>
-  <select id="planlist" class="planname" aria-label="Plans saved on the hub"></select>
-  <button class="chip" id="planopen">Open</button><button class="chip" id="plandel">Delete</button><button class="chip" id="plannew">New</button>
+  <button class="chip" id="planback">‹ All plans</button>
+  <input type="text" class="planname" id="planname" maxlength="60" placeholder="Name it to save it" aria-label="Plan name" autocomplete="off">
+  <button class="chip on" id="plansave">Save to hub</button><span id="planstate" class="mute small" role="status"></span>
  </div>
  <div class="pwork" id="planwork">
   <div class="pmain">
@@ -348,12 +362,6 @@ body.simming #v3dWrap{height:calc(100vh - 260px)}
     <ul id="planwps" class="wplist" aria-label="Waypoints in flying order. Drag to reorder."></ul>
     <div id="planbulk" class="pbtns"></div>
     <div id="planitem" class="planitem"></div>
-   </div>
-   <div class="card" id="cloudcard" style="display:none"><h2>Cloud flight plans</h2>
-    <p class="small" id="cloudmsg"></p>
-    <ul id="cloudlist" class="cloudlist"></ul>
-    <div id="cloudbar"><div class="pbtns"><button class="chip on" id="cloudall">Download all new</button><button class="chip" id="cloudcheck">Check again</button></div>
-     <label class="small pcheck"><input type="checkbox" id="cloudmaps" checked> Also save maps, terrain and airspace</label><span id="cloudwhen" class="mute small"></span></div>
    </div>
    <div class="card"><h2>Flight check</h2><ul id="planchecks" class="planchecks"></ul></div>
    <details class="card planset small"><summary>Flight settings</summary><div class="pform">
