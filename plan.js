@@ -21,7 +21,9 @@ try { const s = JSON.parse(localStorage.getItem('plan') || '{}'); if (s.plan) Ob
 // a damaged saved route must not take the whole tab down with it
 if (!Array.isArray(plan.wps) || !plan.wps.every((w) => w && Number.isFinite(w.lat) && Number.isFinite(w.lon) && Number.isFinite(w.alt))) plan.wps = [];
 if (plan.home && !(Number.isFinite(plan.home.lat) && Number.isFinite(plan.home.lon))) plan.home = null;
-const undo = [];
+const undo = [], redo = [];
+let redoFor = '';           // the route that the redo steps follow on from
+const picked = new Set();   // waypoints selected together (the objects themselves, so they stay selected when reordered)
 let saved = [];             // the hub's list of saved plans
 let sel = -1;               // selected waypoint, -2 = the launch point
 let res = C.analyse(plan, () => null);
@@ -29,7 +31,7 @@ let dirty3d = true, dirtyAll = true;
 
 const snapshot = () => JSON.stringify(plan);
 const remember = (s = snapshot()) => { if (undo.at(-1) !== s) undo.push(s); if (undo.length > 60) undo.shift(); };
-function changed() { dirtyAll = true; try { localStorage.setItem('plan', JSON.stringify({ plan, opt, doc })); } catch (e) {} }
+function changed() { dirtyAll = true; if (redo.length && snapshot() !== redoFor) redo.length = 0; try { localStorage.setItem('plan', JSON.stringify({ plan, opt, doc })); } catch (e) {} }
 
 // Height above sea level from the dashboard's elevation tiles (the sea is flat: depths are not ground).
 const groundAt = (lat, lon) => { const v = demSample(lat, lon); return v == null ? null : Math.max(v, 0); };
@@ -284,9 +286,10 @@ function drawOverlay() {
   const marker = (i, point, label, fill) => {
     const [x, z] = toW(point.lat, point.lon), gy = yAt(x, z), alt = point.alt, y = i === -2 ? gy : markY(point), s = project([x, y, z]); if (!s) return;
     if (i !== -2) { g.lineWidth = 1.5; g.strokeStyle = 'rgba(255,255,255,.8)'; line3d(g, [x, gy, z], [x, y, z]); }
-    g.beginPath(); g.arc(s[0], s[1], sel === i ? 14 : 11, 0, 7); g.fillStyle = fill; g.fill();
-    g.lineWidth = sel === i ? 3 : 1.5; g.strokeStyle = sel === i ? '#fff' : '#10161f'; g.stroke();
-    g.fillStyle = '#fff'; g.fillText(label, s[0], s[1] + 0.5);
+    const on = sel === i || (i >= 0 && picked.has(plan.wps[i]));
+    g.beginPath(); g.arc(s[0], s[1], sel === i ? 14 : plan.wps.length > 40 ? 7 : 11, 0, 7); g.fillStyle = fill; g.fill();
+    g.lineWidth = sel === i ? 3 : on ? 2.5 : 1; g.strokeStyle = sel === i ? '#fff' : on ? '#ffd84a' : '#10161f'; g.stroke();
+    g.fillStyle = '#fff'; if (sel === i || plan.wps.length <= 40 || i < 0) g.fillText(label, s[0], s[1] + 0.5);
     if (sel === i && i >= 0) { const t = Math.round(CV.len(alt)) + ' ' + UN.len(), tw = g.measureText(t).width + 12; g.fillStyle = 'rgba(10,14,20,.8)'; g.fillRect(s[0] - tw / 2, s[1] - 38, tw, 18); g.fillStyle = '#fff'; g.fillText(t, s[0], s[1] - 29); }
     handles.push({ i, x: s[0], y: s[1] });
   };
@@ -473,14 +476,27 @@ function initMap(start) {
   pmLine = L.layerGroup().addTo(pm);
   pm.on('zoomstart', () => { pmZooming = true; });
   pm.on('zoomend', () => { pmZooming = false; dirtyAll = true; });
-  pm.on('click', (e) => addPoint(e.latlng.lat, e.latlng.wrap().lng));
+  pm.on('click', (e) => { if (!e.originalEvent.shiftKey) addPoint(e.latlng.lat, e.latlng.wrap().lng); });
+  pm.on('contextmenu', (e) => { const q = e.latlng.wrap(); groundMenu(q.lat, q.lng, e.originalEvent.clientX, e.originalEvent.clientY); });
+  // shift-drag draws a box round waypoints to select them
+  pm.boxZoom.disable();
+  let boxFrom = null, boxShape = null;
+  pm.on('mousedown', (e) => { if (!e.originalEvent.shiftKey || e.originalEvent.button !== 0) return; boxFrom = e.latlng; pm.dragging.disable(); boxShape = L.rectangle([boxFrom, boxFrom], { color: '#ffd84a', weight: 2, fillOpacity: .12, interactive: false }).addTo(pm); });
+  pm.on('mousemove', (e) => { if (boxFrom) boxShape.setBounds([boxFrom, e.latlng]); });
+  const boxEnd = () => {
+    if (!boxFrom) return;
+    const b = boxShape.getBounds(); pm.removeLayer(boxShape); boxFrom = null; pm.dragging.enable();
+    const inside = plan.wps.filter((w) => b.contains([w.lat, w.lon]));
+    if (inside.length) { picked.clear(); for (const w of inside) picked.add(w); sel = plan.wps.indexOf(inside[0]); dirtyAll = true; }
+  };
+  window.addEventListener('mouseup', boxEnd);
   pm.on('moveend', () => { // moving the map by hand takes the 3D view with it
     if (quiet || !pm.getSize().y) return;
     const c = pm.getCenter().wrap(), b = pm.getBounds();
     setOrigin(c.lat, c.lng); cam.dist = clamp((b.getNorth() - b.getSouth()) * R_M * 1.1, 900, 60000); rememberPlace();
   });
 }
-let pmZooming = false, pmDrawn = '';
+let pmZooming = false, pmDrawn = '', pmDragging = false;
 function mapRefresh() {
   if (!pm || pmZooming) return;
   if (pmLayer !== opt.img) {
@@ -491,20 +507,62 @@ function mapRefresh() {
     pmTiles = L.tileLayer('/tiles/' + (opt.img === 'sat' ? 'sat' : 'street') + '/{z}/{x}/{y}', { maxZoom: 19, zIndex: 1, keepBuffer: 4, attribution: opt.img === 'sat' ? 'Tiles © Esri' : '© OpenStreetMap' }).addTo(pm);
     $('planmap').classList.toggle('street', opt.img !== 'sat');
   }
-  const look = JSON.stringify([plan, sel, res.legs.map((l) => l.status), airHits.map((h) => h.text)]);
+  const look = JSON.stringify([plan, sel, selection(), res.legs.map((l) => l.status), airHits.map((h) => h.text)]);
   if (look === pmDrawn) return;
   pmDrawn = look;
-  pmLine.clearLayers(); for (const m of pmMarks) pm.removeLayer(m); pmMarks = [];
+  pmLine.clearLayers();
   for (const leg of res.legs) L.polyline([[leg.a.lat, leg.a.lon], [leg.b.lat, leg.b.lon]], { color: leg.status === 'ok' ? '#2F80ED' : COLOUR[leg.status], weight: 4, dashArray: leg.to < 0 ? '8 7' : '', interactive: false }).addTo(pmLine);
   for (const f of airHits) if (f.feature) L.geoJSON(f.feature, { interactive: false, style: { color: '#c026d3', weight: 2, fillOpacity: .08 } }).addTo(pmLine);
+  if (pmDragging) return; // the marker under the pointer must not be replaced while it is held
+  for (const m of pmMarks) pm.removeLayer(m); pmMarks = [];
+  $('planmap').classList.toggle('many', plan.wps.length > 40);
+  const put = (p, icon, size, title) => { const m = L.marker([p.lat, p.lon], { draggable: true, icon: L.divIcon({ className: '', iconSize: [size, size], iconAnchor: [size / 2, size / 2], html: icon }), title }).addTo(pm); pmMarks.push(m); return m; };
+  const held = (m, begin, move, done) => {
+    m.on('dragstart', () => { pmDragging = true; remember(); begin?.(); });
+    m.on('drag', () => { const q = m.getLatLng().wrap(); move({ lat: clamp(q.lat, -85, 85), lon: q.lng }); changed(); });
+    m.on('dragend', () => { pmDragging = false; pmDrawn = ''; done?.(); $('planitem')._h = null; changed(); });
+  };
+  // dots half way along each leg: drag one out to bend the route through a new point
+  if (plan.home && plan.wps.length <= 60) plan.wps.forEach((b, i) => {
+    const a = i ? plan.wps[i - 1] : plan.home;
+    if (metres(a, b) < 1) return;
+    const mid = { lat: (a.lat + b.lat) / 2, lon: (a.lon + b.lon) / 2 }, m = put(mid, '<div class="pathadd">+</div>', 14, 'Drag to add a waypoint here');
+    const w = { ...mid, alt: i ? Math.round((a.alt + b.alt) / 2) : b.alt };
+    const add = () => { if (plan.wps.length < MAX_WPS && !plan.wps.includes(w)) { plan.wps.splice(i, 0, w); picked.clear(); sel = i; } };
+    held(m, add, (q) => { if (plan.wps.includes(w)) Object.assign(w, q); });
+    m.on('click', () => { if (!plan.wps.includes(w)) insertAt(i, w); }); // a drag ends with a click too: one point, not two
+  });
+  const s = new Set(selection());
   const mark = (i, p, label, cls) => {
-    const m = L.marker([p.lat, p.lon], { draggable: true, icon: L.divIcon({ className: '', iconSize: [24, 24], iconAnchor: [12, 12], html: `<div class="wpm ${cls}${sel === i ? ' sel' : ''}">${label}</div>` }), title: i >= 0 ? KINDS[kindOf(p)].name : 'Launch point' }).addTo(pm);
-    m.on('click', () => { sel = i; dirtyAll = true; });
-    m.on('dragend', () => { const q = m.getLatLng().wrap(); remember(); const o = pointOf(i); o.lat = clamp(q.lat, -85, 85); o.lon = q.lng; sel = i; changed(); });
-    pmMarks.push(m);
+    const m = put(p, `<div class="wpm ${cls}${sel === i ? ' sel' : s.has(i) ? ' grp' : ''}">${label}</div>`, 24, i >= 0 ? `${i + 1} ${KINDS[kindOf(p)].name}: right-click for more` : 'Launch point');
+    m.on('click', (e) => select(i, e.originalEvent));
+    m.on('contextmenu', (e) => pointMenu(i, e.originalEvent.clientX, e.originalEvent.clientY));
+    let from = null, others = [];
+    held(m, () => { from = { lat: p.lat, lon: p.lon }; if (!s.has(i)) { picked.clear(); sel = i; } others = i >= 0 && s.has(i) && s.size > 1 ? [...s].filter((k) => k !== i).map((k) => [plan.wps[k], plan.wps[k].lat, plan.wps[k].lon]) : []; },
+      (q) => { p.lat = q.lat; p.lon = q.lon; for (const [o, lat, lon] of others) { o.lat = clamp(lat + q.lat - from.lat, -85, 85); o.lon = lon + q.lon - from.lon; } });
   };
   if (plan.home) mark(-2, plan.home, 'H', 'home');
   plan.wps.forEach((p, i) => mark(i, p, i + 1, kindOf(p) === 'wp' ? '' : kindOf(p) === 'over' ? 'over' : 'pat'));
+  if (sel >= 0 && s.size <= 1) shapeHandles(plan.wps[sel], put, held);
+}
+// Yellow squares that set a pattern's direction and size by dragging, instead of typing them.
+function shapeHandles(w, put, held) {
+  const kind = w && kindOf(w);
+  if (!w || !('course' in KINDS[kind].fields)) return;
+  const F = (n) => field(w, n), set = (n, v) => { w[n] = v; w[n] = field(w, n); };
+  // the end handle: how far along which course (`back`: it lies behind the point), and the side handle: how far off it
+  const end = { race: ['leg', true, 1], survey: ['len', false, 0.5], square: ['spacing', false, 1], sector: ['radius', false, 1], approach: ['final', true, 1] }[kind];
+  const side = { race: ['width', 1, true], survey: ['across', 0.5, false], approach: ['width', 1, true] }[kind];
+  const course = F('course'), [name, back, k] = end;
+  const m = put(C.offset(w, course + (back ? 180 : 0), F(name) * k), '<div class="grab"></div>', 18, 'Drag to turn and stretch the pattern');
+  held(m, null, (q) => { set('course', Math.round(bearing(w, q) + (back ? 180 : 0)) % 360); set(name, Math.round(metres(w, q) / k)); });
+  if (!side) return;
+  const [width, half, handed] = side, to = course + 90 * (handed ? F('side') : 1);
+  const n = put(C.offset(w, to, F(width) * half), '<div class="grab"></div>', 18, 'Drag to widen the pattern or swap its side');
+  held(n, null, (q) => {
+    const off = metres(w, q) * Math.sin((bearing(w, q) - F('course')) * RAD);
+    set(width, Math.round(Math.abs(off) / half)); if (handed && Math.abs(off) > 30) set('side', off > 0 ? 1 : -1);
+  });
 }
 
 // ---- The side view: ground under the route, the route above it, and dots to drag up and down ----
@@ -541,10 +599,12 @@ function drawProfile() {
   for (const leg of res.legs) { g.strokeStyle = leg.status === 'ok' ? '#2F80ED' : COLOUR[leg.status]; g.beginPath(); g.moveTo(X(leg.start), Y(leg.a.alt)); g.lineTo(X(leg.start + leg.len), Y(leg.b.alt)); g.stroke(); }
   const dots = [];
   g.textAlign = 'center';
+  const many = plan.wps.length > 30, group = new Set(selection()), r = (i) => (sel === i ? 9 : many ? 4 : 7);
+  let labelled = -99; // numbers only where there is room for them
   for (const leg of res.legs) if (leg.to >= 0 && leg.end) {
     const x = X(leg.start + leg.len), y = Y(leg.b.alt); if (kindOf(plan.wps[leg.to]) !== 'approach') dots.push({ i: leg.to, x, y });
-    g.beginPath(); g.arc(x, y, sel === leg.to ? 9 : 7, 0, 7); g.fillStyle = '#1a73e8'; g.fill(); g.lineWidth = 2; g.strokeStyle = sel === leg.to ? ink : '#fff'; g.stroke();
-    g.fillStyle = mute; g.fillText(String(leg.to + 1), x, y1 + 12);
+    g.beginPath(); g.arc(x, y, r(leg.to), 0, 7); g.fillStyle = group.has(leg.to) && group.size > 1 ? '#e8a100' : '#1a73e8'; g.fill(); g.lineWidth = many && sel !== leg.to ? 1 : 2; g.strokeStyle = sel === leg.to ? ink : '#fff'; g.stroke();
+    g.fillStyle = mute; if (x - labelled >= 22) { labelled = x; g.fillText(String(leg.to + 1), x, y1 + 12); }
     g.beginPath();
   }
   g.fillText('H', x0, y1 + 12);
@@ -607,7 +667,7 @@ function drawList() {
   const n = res.route.items.length, batt = opt.endure > 0 ? ` · ${Math.round(res.time / (opt.endure * 60) * 100)}% battery` : '';
   $('plansum').textContent = res.legs.length ? `${fmtD(res.length)} · ${fmtT(res.time)}${res.route.laps === 0 ? ' per lap' : ''}${batt} · lowest ${fmtH(res.minClear)} · ${n}/${MAX_WPS} INAV waypoints` : '';
   setHTML($('planchecks'), list.length ? list.map(([l, t]) => `<li class="${l}">${esc(t)}</li>`).join('') : `<li class="note">${res.legs.length ? 'Nothing to report.' : 'Appears once there is a route.'}</li>`);
-  drawItem();
+  drawItem(); drawWaypoints();
   if (document.activeElement?.tagName === 'INPUT' && $('planrows').contains(document.activeElement)) return; // do not rebuild a box the pilot is typing in
   setHTML($('planrows'), rows(true) || '<tr><td colspan="9" class="mute">Click the map or the 3D view. The first click sets the launch point; each one after that adds a waypoint. Pick a pattern under “Click adds” to place one.</td></tr>');
 }
@@ -629,40 +689,419 @@ function rows(edit) {
   return h;
 }
 
-// The settings of whatever is selected.
+// The settings of whatever is selected: sliders and dials, with the number beside them for anyone who wants it exact.
+const dialSVG = (name, v, label) => `<svg class="dial" data-dial="${name}" viewBox="0 0 84 84" tabindex="0" role="slider" aria-label="${label}" aria-valuemin="0" aria-valuemax="359" aria-valuenow="${Math.round(v)}"><circle cx="42" cy="42" r="40"/><text x="42" y="11">N</text><text x="73" y="43">E</text><text x="42" y="75">S</text><text x="11" y="43">W</text><path transform="rotate(${Math.round(v)} 42 42)" d="M42 14 L49 34 L44 32 L44 66 L40 66 L40 32 L35 34 Z"/></svg>`;
+const ctl = (n, label, v, min, max, step, unit) => `<div class="ctl"><span>${label}</span><input type="number" data-f="${n}" step="${step}" value="${Math.round(v)}" aria-label="${label}"><span>${unit}</span><input type="range" data-f="${n}" min="${Math.min(min, v)}" max="${Math.max(max, v)}" step="${step}" value="${Math.round(v)}" aria-label="${label}"></div>`;
+let dialDrag = null, sliding = false;
 function drawItem() {
   const box = $('planitem'), w = sel >= 0 ? plan.wps[sel] : null;
-  if (box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
-  if (!w) return setHTML(box, '<span class="mute">Select a waypoint or pattern to change it.</span>');
-  const kind = kindOf(w);
-  let h = `<b>${sel + 1}</b> <label>Type <select data-f="kind">${Object.entries(KINDS).map(([k, v]) => `<option value="${k}"${k === kind ? ' selected' : ''}>${v.name}</option>`).join('')}</select></label>` +
-    `<label>${kind === 'approach' ? 'Circuit height' : 'Height'} <input type="number" data-f="alt" step="10" value="${Math.round(CV.len(w.alt))}"> ${UN.len()}</label>`;
+  if (dialDrag || sliding || (box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT')) return;
+  if (selection().length > 1) return setHTML(box, '');
+  if (!w) return setHTML(box, '<span class="mute">Select a waypoint or pattern to change it. Right-click one for more.</span>');
+  const kind = kindOf(w), alt = CV.len(w.alt);
+  let h = `<div class="ctl wide"><span><b>${sel + 1}</b> Type</span><select data-f="kind" class="plansel">${Object.entries(KINDS).map(([k, v]) => `<option value="${k}"${k === kind ? ' selected' : ''}>${v.name}</option>`).join('')}</select></div>` +
+    ctl('alt', kind === 'approach' ? 'Circuit height' : 'Height', alt, 0, Math.round(CV.len(400)), 5, UN.len());
   for (const [n, f] of Object.entries(KINDS[kind].fields)) {
     const v = field(w, n);
-    if (f.type === 'side') h += `<label>${f.label} <select data-f="${n}"><option value="1"${v === 1 ? ' selected' : ''}>Right</option><option value="-1"${v === -1 ? ' selected' : ''}>Left</option></select></label>`;
-    else h += `<label>${f.label} <input type="number" data-f="${n}" step="${f.type === 'len' ? 10 : 1}" value="${Math.round(f.type === 'len' ? CV.len(v) : v)}"> ${f.type === 'len' ? UN.len() : f.type === 'deg' ? '° true' : f.type === 'sec' ? 's' : ''}</label>`;
+    if (f.type === 'side') h += `<div class="ctl"><span>${f.label}</span><span class="two"><button data-f="${n}" data-v="-1" class="${v === -1 ? 'on' : ''}">⟲ Left</button><button data-f="${n}" data-v="1" class="${v === 1 ? 'on' : ''}">Right ⟳</button></span></div>`;
+    else if (f.type === 'deg') h += `<div class="ctl"><span>${f.label}</span><input type="number" data-f="${n}" value="${Math.round(v)}" aria-label="${f.label}"><span>°</span>${dialSVG(n, v, f.label)}</div>`;
+    else if (f.type === 'len') h += ctl(n, f.label, CV.len(v), Math.round(CV.len(f.min)), Math.round(CV.len(Math.min(f.max, f.def * 5))), 10, UN.len());
+    else h += ctl(n, f.label, v, f.min, f.type === 'sec' ? 900 : Math.min(f.max, f.def * 5), f.type === 'sec' ? 10 : 1, f.type === 'sec' ? 's' : '');
   }
+  if ('course' in w) h += '<span class="mute">You can also drag the yellow squares on the map.</span>';
   setHTML(box, h);
 }
+function setField(w, n, v) {
+  if (n === 'alt') w.alt = Math.round(clamp(unlen(v), -100, 6000));
+  else { const f = KINDS[kindOf(w)].fields[n]; w[n] = f.type === 'len' ? Math.round(unlen(v)) : v; w[n] = field(w, n); } // kept inside its limits
+}
 function editItem(e) {
-  const w = plan.wps[sel], n = e.target.dataset.f;
+  const w = plan.wps[sel], t = e.target, n = t.dataset.f;
   if (!w || !n) return;
-  const value = e.target.value, v = +value;
-  e.target.blur();
+  const value = t.value, v = +value, live = e.type === 'input';
+  if (t.type === 'range') { // moves the route while it is dragged; one undo step for the whole drag
+    if (!sliding) { remember(); sliding = true; }
+    setField(w, n, v);
+    const box = t.parentElement.querySelector('input[type=number]'); if (box) box.value = value;
+    if (!live) { sliding = false; t.blur(); $('planitem')._h = null; }
+    return changed();
+  }
+  if (live) return;
+  t.blur();
   $('planitem')._h = null; // redraw even if the limits bring the box back to what it showed before
   if (value === '' || (n !== 'kind' && !Number.isFinite(v))) return changed();
   remember();
-  if (n === 'kind') {
-    if (value === 'approach' && sel !== plan.wps.length - 1) return say('A landing circuit has to be the last item');
-    const next = C.clean({ lat: w.lat, lon: w.lon, alt: w.alt, kind: value });
-    if ('course' in next) next.course = Math.round(bearing(sel ? plan.wps[sel - 1] : plan.home || w, w)) % 360;
-    plan.wps[sel] = next;
-  } else if (n === 'alt') setAlt(sel, unlen(v));
-  else {
-    const f = KINDS[kindOf(w)].fields[n];
-    w[n] = f.type === 'len' ? Math.round(unlen(v)) : v; w[n] = field(w, n); // kept inside its limits
-  }
+  if (n === 'kind') setKind(sel, value);
+  else setField(w, n, v);
   changed();
+}
+function setKind(i, value) {
+  const w = plan.wps[i];
+  if (value === 'approach' && i !== plan.wps.length - 1) return say('A landing circuit has to be the last item');
+  const next = C.clean({ lat: w.lat, lon: w.lon, alt: w.alt, kind: value });
+  if ('course' in next) next.course = Math.round(bearing(i ? plan.wps[i - 1] : plan.home || w, w)) % 360;
+  if (picked.delete(w)) picked.add(next);
+  plan.wps[i] = next;
+}
+// Turning a compass dial (a pattern's course, or where the wind comes from).
+function turnDial(dial, deg) {
+  const n = dial.dataset.dial, v = Math.round((deg + 360) % 360) % 360;
+  dial.querySelector('path').setAttribute('transform', `rotate(${v} 42 42)`); dial.setAttribute('aria-valuenow', v);
+  if (n === 'wind') { opt.windFrom = v; $('planwdir').value = v; }
+  else { const w = plan.wps[sel]; if (!w) return; w[n] = v; const box = dial.parentElement.querySelector('input'); if (box) box.value = v; }
+  changed();
+}
+function initDials() {
+  const angle = (e, dial) => { const r = dial.getBoundingClientRect(); return Math.atan2(e.clientX - r.left - r.width / 2, -(e.clientY - r.top - r.height / 2)) / RAD; };
+  const near = (e, a) => (e.shiftKey ? a : Math.round(a / 5) * 5);
+  document.addEventListener('pointerdown', (e) => {
+    const dial = e.target.closest?.('[data-dial]'); if (!dial) return;
+    e.preventDefault(); if (dial.dataset.dial !== 'wind') remember();
+    dialDrag = dial; turnDial(dial, near(e, angle(e, dial)));
+  });
+  window.addEventListener('pointermove', (e) => { if (dialDrag) turnDial(dialDrag, near(e, angle(e, dialDrag))); });
+  const stop = () => { if (dialDrag) { dialDrag = null; $('planitem')._h = null; dirtyAll = true; } };
+  window.addEventListener('pointerup', stop); window.addEventListener('pointercancel', stop);
+  document.addEventListener('keydown', (e) => {
+    const dial = e.target.closest?.('[data-dial]'), step = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5 }[e.key];
+    if (!dial || !step) return;
+    e.preventDefault(); e.stopPropagation(); if (dial.dataset.dial !== 'wind') remember();
+    turnDial(dial, +dial.getAttribute('aria-valuenow') + (e.shiftKey ? step / 5 : step));
+  }, true);
+}
+
+// ---- Selecting, and doing things to what is selected ----
+// The selected items, in flying order. `sel` is the one the settings show; `picked` holds a group.
+function selection() {
+  if (sel >= 0 && picked.has(plan.wps[sel])) return plan.wps.map((w, i) => (picked.has(w) ? i : -1)).filter((i) => i >= 0);
+  return sel >= 0 && plan.wps[sel] ? [sel] : [];
+}
+function select(i, e) {
+  if (i >= 0 && (e?.ctrlKey || e?.metaKey)) { // add to or take from the group
+    if (!picked.has(plan.wps[sel])) { picked.clear(); if (sel >= 0) picked.add(plan.wps[sel]); }
+    if (picked.has(plan.wps[i]) && picked.size > 1) { picked.delete(plan.wps[i]); sel = plan.wps.findIndex((w) => picked.has(w)); }
+    else { picked.add(plan.wps[i]); sel = i; }
+  } else if (i >= 0 && e?.shiftKey && sel >= 0) { // everything between
+    picked.clear();
+    for (let k = Math.min(i, sel); k <= Math.max(i, sel); k++) picked.add(plan.wps[k]);
+    sel = i; picked.add(plan.wps[i]);
+  } else { picked.clear(); sel = i; }
+  document.activeElement?.blur?.(); $('planitem')._h = null; dirtyAll = true;
+}
+function selectAll() { picked.clear(); for (const w of plan.wps) picked.add(w); sel = plan.wps.length ? 0 : -1; dirtyAll = true; }
+// A landing circuit ends the flight, so it stays at the end however the others are moved about.
+function landingLast() { const i = plan.wps.findIndex((w) => kindOf(w) === 'approach'); if (i >= 0 && i < plan.wps.length - 1) plan.wps.push(...plan.wps.splice(i, 1)); }
+function reorder(items, before) { // move these objects so that they sit just ahead of position `before`
+  remember();
+  const moving = new Set(items), at = plan.wps.slice(0, before).filter((w) => !moving.has(w)).length, current = plan.wps[sel];
+  const rest = plan.wps.filter((w) => !moving.has(w));
+  rest.splice(at, 0, ...plan.wps.filter((w) => moving.has(w)));
+  plan.wps = rest; landingLast(); sel = plan.wps.indexOf(current); changed();
+}
+function shift(dir) { // one place earlier or later
+  const s = selection();
+  if (!s.length || (dir < 0 ? s[0] === 0 : s.at(-1) === plan.wps.length - 1)) return;
+  reorder(s.map((i) => plan.wps[i]), dir < 0 ? s[0] - 1 : s.at(-1) + 2);
+}
+function removeSelected() {
+  if (sel === -2) return removePoint(-2);
+  const s = new Set(selection().map((i) => plan.wps[i]));
+  if (!s.size) return;
+  remember();
+  const at = sel; plan.wps = plan.wps.filter((w) => !s.has(w)); if (!plan.wps.length) plan.laps = 1;
+  picked.clear(); sel = Math.min(at, plan.wps.length - 1); changed();
+}
+function raiseSelected(metresUp) {
+  const s = selection(); if (!s.length) return;
+  remember(); for (const i of s) plan.wps[i].alt = Math.round(clamp(plan.wps[i].alt + metresUp, -100, 6000)); $('planitem')._h = null; changed();
+}
+function nudge(east, north) { // metres
+  const s = sel === -2 ? [plan.home] : selection().map((i) => plan.wps[i]);
+  if (!s.length || !s[0]) return;
+  remember(); for (const p of s) { p.lat = clamp(p.lat + north / R_M, -85, 85); p.lon += east / (R_M * Math.cos(p.lat * RAD)); } changed();
+}
+function insertAt(i, w) {
+  if (plan.wps.length >= MAX_WPS) return say('A plan holds at most ' + MAX_WPS + ' items');
+  remember(); plan.wps.splice(i, 0, w); landingLast(); picked.clear(); sel = plan.wps.indexOf(w); changed();
+}
+function insertBeside(i, after) {
+  const w = plan.wps[i], other = after ? plan.wps[i + 1] : i ? plan.wps[i - 1] : plan.home;
+  const to = other || C.offset(w, after ? 90 : 270, 200);
+  insertAt(after ? i + 1 : i, { lat: (w.lat + to.lat) / 2, lon: (w.lon + to.lon) / 2, alt: other?.alt ?? w.alt });
+}
+function duplicate() {
+  const s = selection(); if (!s.length) return;
+  if (plan.wps.length + s.length > MAX_WPS) return say('A plan holds at most ' + MAX_WPS + ' items');
+  if (s.some((i) => kindOf(plan.wps[i]) === 'approach')) return say('A plan has only one landing circuit');
+  remember();
+  const copies = s.map((i) => ({ ...plan.wps[i], ...C.offset(plan.wps[i], 135, 80) }));
+  plan.wps.splice(s.at(-1) + 1, 0, ...copies); picked.clear(); for (const c of copies) picked.add(c); sel = plan.wps.indexOf(copies[0]); changed();
+}
+// Where a new point on the route best belongs: in the leg it would lengthen least.
+function legFor(p) {
+  let best = endIndex(), cost = Infinity;
+  for (let i = 0; i < plan.wps.length; i++) {
+    const a = i ? plan.wps[i - 1] : plan.home, b = plan.wps[i];
+    if (!a) continue;
+    const c = metres(a, p) + metres(p, b) - metres(a, b);
+    if (c < cost) { cost = c; best = i; }
+  }
+  return best;
+}
+function undoStep(from, to) {
+  let s = from.pop();
+  while (s === snapshot() && from.length) s = from.pop();
+  if (!s || s === snapshot()) return;
+  to.push(snapshot()); Object.assign(plan, JSON.parse(s)); picked.clear(); sel = -1; redoFor = snapshot(); $('planitem')._h = null; changed();
+}
+
+// ---- The right-click (or long-press) menu ----
+function showMenu(x, y, title, entries) {
+  const m = $('planmenu'), acts = [];
+  m.innerHTML = (title ? `<h4>${esc(title)}</h4>` : '') + entries.filter(Boolean).map((en) => (en === '-' ? '<hr>' :
+    `<button role="menuitem" data-k="${acts.push(en[1]) - 1}"${en[3] ? ' disabled' : ''}><span>${esc(en[0])}</span>${en[2] ? `<kbd>${en[2]}</kbd>` : ''}</button>`)).join('');
+  m.onclick = (e) => { const b = e.target.closest('[data-k]'); if (b) { closeMenu(); acts[+b.dataset.k](); } };
+  m.style.display = 'block';
+  m.style.left = Math.max(8, Math.min(x, innerWidth - m.offsetWidth - 8)) + 'px';
+  m.style.top = Math.max(8, Math.min(y, innerHeight - m.offsetHeight - 8)) + 'px';
+}
+function closeMenu() { $('planmenu').style.display = 'none'; }
+function pointMenu(i, x, y) {
+  if (i === -2) { select(-2); return showMenu(x, y, 'Launch point', [['Remove the launch point', () => removePoint(-2), '⌫'], ['Centre the views here', () => centreOn(plan.home)]]); }
+  if (i < 0 || !plan.wps[i]) return;
+  if (!selection().includes(i)) select(i); else { sel = i; dirtyAll = true; }
+  const n = selection().length, w = plan.wps[i], up = unlen(cfg.units === 'imperial' ? 50 : 10);
+  const heights = [['Higher', () => raiseSelected(up), '+'], ['Lower', () => raiseSelected(-up), '−']];
+  if (n > 1) return showMenu(x, y, n + ' waypoints', [...heights, '-', ['Fly earlier', () => shift(-1)], ['Fly later', () => shift(1)],
+    ['Reverse their order', reversePicked], ['Duplicate', duplicate, '⌘D'], '-', ['Delete them', removeSelected, '⌫']]);
+  showMenu(x, y, `${i + 1} · ${KINDS[kindOf(w)].name}`, [
+    ['Insert a waypoint before', () => insertBeside(i, false)], ['Insert a waypoint after', () => insertBeside(i, true), '', kindOf(w) === 'approach'],
+    ['Duplicate', duplicate, '⌘D'], '-', ...heights, '-',
+    ['Fly earlier', () => shift(-1), '', i === 0], ['Fly later', () => shift(1), '', i === plan.wps.length - 1],
+    ['Fly this first', () => reorder([w], 0), '', i === 0], '-',
+    ...['wp', 'over', 'orbit', 'race'].filter((k) => k !== kindOf(w)).map((k) => ['Make it a ' + KINDS[k].name.toLowerCase(), () => { remember(); setKind(i, k); sel = i; $('planitem')._h = null; changed(); }]),
+    ['Select from here to the end', () => { picked.clear(); for (const q of plan.wps.slice(i)) picked.add(q); dirtyAll = true; }, '', i === plan.wps.length - 1],
+    '-', ['Delete', removeSelected, '⌫']]);
+}
+function groundMenu(lat, lon, x, y) {
+  showMenu(x, y, '', [
+    ['Add a waypoint here', () => addPoint(lat, lon)],
+    plan.wps.length && ['Insert into the nearest leg', () => insertAt(legFor({ lat, lon }), { lat, lon, alt: plan.wps[Math.max(0, legFor({ lat, lon }) - 1)].alt })],
+    ['Put the launch point here', () => { remember(); plan.home = { lat, lon }; select(-2); if (!org) setOrigin(lat, lon); changed(); }],
+    '-', ['Undo', () => undoStep(undo, redo), '⌘Z', !undo.length], ['Select all waypoints', selectAll, '⌘A', !plan.wps.length], ['Fit the route', frameRoute, 'F']]);
+}
+function reversePicked() {
+  const s = selection(); remember();
+  const flipped = s.map((i) => plan.wps[i]).reverse(); s.forEach((i, k) => { plan.wps[i] = flipped[k]; });
+  landingLast(); sel = s[0]; changed();
+}
+function centreOn(p) {
+  if (!p) return;
+  setOrigin(p.lat, p.lon);
+  if (pm) { quiet = true; pm.panTo([p.lat, p.lon], { animate: false }); quiet = false; }
+}
+// A long press does what a right click does, for touch screens. Returns how to call it off.
+function longPress(e, fn) {
+  if (e.pointerType !== 'touch') return () => {};
+  const t = setTimeout(fn, 550);
+  return () => clearTimeout(t);
+}
+
+// ---- The waypoint list: the order they are flown, drag to change it ----
+let shownSel = -1;
+function drawWaypoints() {
+  const s = new Set(selection()), list = $('planwps');
+  $('plancount').textContent = plan.wps.length ? `${plan.wps.length} · drag ≡ to reorder` : 'None yet';
+  setHTML(list, plan.wps.map((w, i) => `<li data-i="${i}" class="${s.has(i) ? 'sel' : ''}"><span class="grip" title="Drag to reorder">≡</span><b>${i + 1}</b><span class="what">${KINDS[kindOf(w)].tag || 'Waypoint'}</span><span>${fmtH(w.alt)}</span><button data-a="menu" aria-label="More for item ${i + 1}">⋯</button></li>`).join(''));
+  if (sel !== shownSel) { // keep the selected one in sight
+    shownSel = sel;
+    const li = list.children[sel];
+    if (li) { if (li.offsetTop < list.scrollTop + list.offsetTop) li.scrollIntoView({ block: 'nearest' }); else if (li.offsetTop + li.offsetHeight > list.offsetTop + list.scrollTop + list.clientHeight) li.scrollIntoView({ block: 'nearest' }); }
+  }
+  const n = s.size;
+  setHTML($('planbulk'), n > 1 ? `<b>${n} selected</b><button class="chip" data-a="higher">Higher</button><button class="chip" data-a="lower">Lower</button><button class="chip" data-a="earlier">Earlier</button><button class="chip" data-a="later">Later</button><button class="chip" data-a="level">Same height</button><button class="chip" data-a="delete">Delete</button>`
+    : plan.wps.length > 8 ? '<span class="mute">Shift-click or ⌘/Ctrl-click to select several. Shift-drag a box on the map.</span>' : '');
+}
+function initList() {
+  const list = $('planwps');
+  let drag = null, calloff = () => {};
+  const target = (y) => { // the position a row would be dropped at
+    const rows = [...list.children];
+    let at = rows.findIndex((li) => { const r = li.getBoundingClientRect(); return y < r.top + r.height / 2; });
+    return at < 0 ? rows.length : at;
+  };
+  const mark = (at) => { for (const li of list.children) li.classList.remove('dropat', 'dropafter'); if (at != null) { if (list.children[at]) list.children[at].classList.add('dropat'); else list.lastElementChild?.classList.add('dropafter'); } };
+  list.addEventListener('pointerdown', (e) => {
+    const li = e.target.closest('li'); if (!li || e.button !== 0 || e.target.dataset.a) return;
+    const i = +li.dataset.i, grip = e.target.classList.contains('grip');
+    calloff = longPress(e, () => { drag = null; pointMenu(i, e.clientX, e.clientY); });
+    drag = { i, y: e.clientY, moving: false, can: grip || e.pointerType === 'mouse', e };
+  });
+  window.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    if (!drag.moving) {
+      if (Math.abs(e.clientY - drag.y) < 6) return;
+      calloff(); if (!drag.can) { drag = null; return; }
+      drag.moving = true; if (!selection().includes(drag.i)) select(drag.i);
+    }
+    const r = list.getBoundingClientRect();
+    if (e.clientY < r.top + 20) list.scrollTop -= 12; else if (e.clientY > r.bottom - 20) list.scrollTop += 12;
+    drag.at = target(e.clientY); mark(drag.at);
+  });
+  window.addEventListener('pointerup', (e) => {
+    calloff();
+    if (!drag) return;
+    const d = drag; drag = null; mark(null);
+    if (d.moving) reorder(selection().map((i) => plan.wps[i]), d.at);
+    else if (list.contains(e.target)) { select(d.i, d.e); if (!d.e.shiftKey && !d.e.ctrlKey && !d.e.metaKey) centreIfOff(plan.wps[d.i]); }
+  });
+  window.addEventListener('pointercancel', () => { calloff(); drag = null; mark(null); });
+  list.addEventListener('click', (e) => { if (e.target.dataset.a === 'menu') { e.stopPropagation(); const r = e.target.getBoundingClientRect(); pointMenu(+e.target.closest('li').dataset.i, r.left, r.bottom); } });
+  list.addEventListener('contextmenu', (e) => { const li = e.target.closest('li'); if (li) { e.preventDefault(); pointMenu(+li.dataset.i, e.clientX, e.clientY); } });
+  $('planbulk').addEventListener('click', (e) => {
+    const a = e.target.dataset.a, up = unlen(cfg.units === 'imperial' ? 50 : 10);
+    if (a === 'higher') raiseSelected(up); else if (a === 'lower') raiseSelected(-up); else if (a === 'earlier') shift(-1); else if (a === 'later') shift(1);
+    else if (a === 'delete') removeSelected();
+    else if (a === 'level') { const s = selection(); remember(); const h = plan.wps[sel].alt; for (const i of s) plan.wps[i].alt = h; changed(); }
+  });
+}
+function centreIfOff(p) { if (pm && p && pm.getSize().y && !pm.getBounds().contains([p.lat, p.lon])) centreOn(p); }
+
+// ---- Keyboard ----
+const KEYS = [['Space', 'Simulate the route; play or pause'], ['⌘/Ctrl Z', 'Undo'], ['⌘/Ctrl Shift Z, Ctrl Y', 'Redo'], ['⌘/Ctrl S', 'Save'], ['⌘/Ctrl A', 'Select all waypoints'],
+  ['⌘/Ctrl D', 'Duplicate'], ['Delete, ⌫', 'Delete the selection'], ['[  ]', 'Previous, next waypoint'], ['Alt ↑ ↓', 'Fly it earlier, later'], ['Arrows', 'Move 10 m (with Shift, 100 m)'],
+  ['+  −', 'Higher, lower'], ['F', 'Fit the route'], ['T', 'Top view'], ['1  2  3', 'Map, both, 3D'], ['Esc', 'Deselect, or leave the simulation'], ['?', 'This list']];
+function help(on) { $('planhelp').style.display = on ? 'flex' : 'none'; }
+function onKey(e) {
+  const t = e.target, typing = /INPUT|SELECT|TEXTAREA/.test(t.tagName) && t.type !== 'range' && t.type !== 'checkbox', k = e.key.length === 1 ? e.key.toLowerCase() : e.key, mod = e.ctrlKey || e.metaKey;
+  if (sim) return simKey(e, k);
+  if (view !== 'plan') return;
+  if (mod && k === 's') { e.preventDefault(); t.blur?.(); return savePlan(); }
+  if (k === 'Escape') { closeMenu(); help(false); if (typing) return t.blur(); picked.clear(); sel = -1; adding = 'wp'; dirtyAll = true; return; }
+  if (typing || (t.type === 'range' && /^Arrow/.test(k))) return;
+  const step = e.shiftKey ? 100 : 10, up = unlen(cfg.units === 'imperial' ? (e.shiftKey ? 100 : 25) : (e.shiftKey ? 50 : 10));
+  const act = mod ? { z: () => (e.shiftKey ? undoStep(redo, undo) : undoStep(undo, redo)), y: () => undoStep(redo, undo), a: selectAll, d: duplicate }[k]
+    : e.altKey ? { ArrowUp: () => shift(-1), ArrowDown: () => shift(1) }[k]
+    : { Delete: removeSelected, Backspace: removeSelected, ' ': startSim, f: frameRoute, t: () => $('plantop').click(), '?': () => help(true),
+      1: () => show('map'), 2: () => show('both'), 3: () => show('3d'),
+      '[': () => plan.wps.length && select((sel <= 0 ? plan.wps.length : sel) - 1), ']': () => plan.wps.length && select((sel + 1) % plan.wps.length),
+      '+': () => raiseSelected(up), '=': () => raiseSelected(up), '-': () => raiseSelected(-up), _: () => raiseSelected(-up),
+      ArrowUp: () => nudge(0, step), ArrowDown: () => nudge(0, -step), ArrowLeft: () => nudge(-step, 0), ArrowRight: () => nudge(step, 0) }[k];
+  if (!act || (/^Arrow/.test(k) && sel === -1)) return; // with nothing selected the arrows scroll the page as usual
+  e.preventDefault(); closeMenu(); act();
+}
+function show(v) { opt.show = v; shown = ''; changed(); }
+
+// ---- Simulation: the route flown in the hub's own 3D Vision, fed the way telemetry would be ----
+let sim = null;
+function startSim() {
+  if (sim) return;
+  if (!plan.home || !plan.wps.length) return say('Add a launch point and a waypoint first');
+  if (!window.CLOUD && (demo || Date.now() - lastRx < 3000)) return say(demo ? 'Stop demo mode first' : 'The aircraft is sending telemetry. Simulate when it is switched off.', 6000);
+  const pts = C.flightTrack(plan, sums());
+  if (pts.length < 2) return say('There is nothing to fly yet');
+  let total = 0, course = bearing(pts[0], pts[1]);
+  const legs = [];
+  for (let k = 1; k < pts.length; k++) {
+    const a = pts[k - 1], b = pts[k], len = metres(a, b), rise = b.alt - a.alt;
+    if (len > 1) course = bearing(a, b);
+    const gs = C.windTriangle(course, opt.speed, opt.windFrom, opt.wind).gs || opt.speed * 0.2;
+    const time = Math.max(len / gs, Math.abs(rise) / 4);
+    if (time < 0.01) continue;
+    legs.push({ a, b, course, start: total, time, gs: len / time, climb: rise / time, item: b.item }); total += time;
+  }
+  if (!legs.length) return say('There is nothing to fly yet');
+  resetData(); closeMenu();
+  sim = { pts, legs, total, t: 0, k: 0, playing: true, rate: +$('simrate').value, hdg: legs[0].course, roll: 0, pitch: 0, last: performance.now(), home: { ...plan.home }, trail: -1 };
+  document.querySelector('[data-v=synth3d]').click();
+  document.body.classList.add('simming'); document.activeElement?.blur?.();
+  $('simplay').textContent = 'Pause';
+  requestAnimationFrame(simFrame);
+}
+function stopSim(why) {
+  if (!sim) return;
+  sim = null; document.body.classList.remove('simming');
+  resetData(); lastRx = 0; ok = 0;
+  if (view === 'synth3d') document.querySelector('[data-v=plan]').click();
+  if (why) say(why, 6000);
+}
+function seek(t) { sim.t = clamp(t, 0, sim.total); sim.k = 0; sim.jumped = true; }
+function simFrame(now) {
+  if (!sim) return;
+  if (view !== 'synth3d') return stopSim();
+  requestAnimationFrame(simFrame);
+  const real = Math.min(0.5, (now - sim.last) / 1000); sim.last = now;
+  const loading = getComputedStyle($('v3dLoad')).display !== 'none', dt = sim.playing && !loading ? real * sim.rate : 0;
+  sim.t = Math.min(sim.total, sim.t + dt);
+  while (sim.k < sim.legs.length - 1 && sim.legs[sim.k + 1].start <= sim.t) sim.k++;
+  const leg = sim.legs[sim.k], f = clamp((sim.t - leg.start) / leg.time, 0, 1);
+  const lat = leg.a.lat + (leg.b.lat - leg.a.lat) * f, lon = leg.a.lon + (leg.b.lon - leg.a.lon) * f, alt = leg.a.alt + (leg.b.alt - leg.a.alt) * f;
+  // the aircraft rolls into its turns and noses up in a climb, rather than snapping from leg to leg
+  const turn = ((leg.course - sim.hdg + 540) % 360) - 180, ease = sim.jumped ? 1 : 1 - Math.exp(-dt * 1.6), step = turn * ease;
+  sim.hdg = (sim.hdg + step + 360) % 360;
+  const rate = dt > 0 && !sim.jumped ? step / dt : 0, limit = opt.bank * RAD;
+  sim.roll += ((dt > 0 ? clamp(Math.atan(leg.gs * rate * RAD / 9.81), -limit, limit) : sim.roll) - sim.roll) * (1 - Math.exp(-real * 5));
+  sim.pitch += (Math.atan2(leg.climb, Math.max(5, leg.gs)) - sim.pitch) * (1 - Math.exp(-real * 3));
+  const ms = Date.now();
+  Object.assign(Z, { lat, lon, alt, hdg: sim.hdg, crs: sim.hdg, roll: sim.roll, pitch: sim.pitch, gs: leg.gs, as: opt.speed, climb: leg.climb, thr: clamp(45 + leg.climb * 8, 0, 100), vn: leg.gs * Math.cos(sim.hdg * RAD), ve: leg.gs * Math.sin(sim.hdg * RAD), trate: rate });
+  Home = sim.home; lastRx = ms;
+  const msg = (f2) => ({ f: f2, t: ms, t0: ms - 1000, n: 2 });
+  V.HEARTBEAT = msg({ base_mode: 128 | 1, type: 1, autopilot: 3, custom_mode: 10, system_status: 4 });
+  V.GPS_RAW_INT = msg({ fix_type: 3, satellites_visible: 16, eph: 70, lat: lat * 1e7, lon: lon * 1e7 });
+  St.armed = true; St.t0 = ms - sim.t * 1000; St.t1 = null;
+  if (sim.jumped) { P.length = 0; trackVer++; sim.trail = -1; sim.jumped = false; }
+  if (sim.t - sim.trail > 0.6) { sim.trail = sim.t; addP(lat, lon); }
+  const to = leg.item >= 0 ? plan.wps[leg.item] : sim.home;
+  $('simnext').textContent = sim.t >= sim.total ? 'Arrived' : to ? `Next: ${leg.item >= 0 ? leg.item + 1 + ' ' + (KINDS[kindOf(to)].tag || '').toLowerCase() : 'launch'} · ${fmtD(metres({ lat, lon }, to))}` : '';
+  $('simtime').textContent = fmtT(sim.t) + ' / ' + fmtT(sim.total);
+  if (document.activeElement !== $('simpos')) $('simpos').value = Math.round(sim.t / sim.total * 1000);
+  if (sim.t >= sim.total && sim.playing) { sim.playing = false; $('simplay').textContent = 'Replay'; }
+  drawSimRoute(lat, lon);
+}
+// The planned route and its numbered points, drawn over the 3D view with the same camera.
+function drawSimRoute(lat0, lon0) {
+  const c = $('simov'), m = window.v3dVP, w = c.clientWidth, h = c.clientHeight, dpr = window.devicePixelRatio || 1;
+  if (!m || !w) return;
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+  const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  const home = sim.home, kx = R_M * Math.cos(home.lat * RAD);
+  const clip = (p) => { const x = (p.lon - home.lon) * kx, y = p.alt, z = (p.lat - home.lat) * R_M; return [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[3] * x + m[7] * y + m[11] * z + m[15]]; };
+  const scr = (q) => [(q[0] / q[2] + 1) / 2 * w, (1 - q[1] / q[2]) / 2 * h];
+  g.lineCap = 'round'; g.lineWidth = 3;
+  sim.legs.forEach((leg, k) => {
+    if (metres({ lat: lat0, lon: lon0 }, leg.a) < 25 && metres({ lat: lat0, lon: lon0 }, leg.b) < 25) return; // not through the aircraft itself
+    let a = clip(leg.a), b = clip(leg.b);
+    if (a[2] < 1 && b[2] < 1) return;
+    if (a[2] < 1 || b[2] < 1) { const f = (1 - a[2]) / (b[2] - a[2]), mid = a.map((v, i) => v + (b[i] - v) * f); if (a[2] < 1) a = mid; else b = mid; }
+    g.strokeStyle = k < sim.k ? 'rgba(255,255,255,.28)' : 'rgba(255,134,226,.9)';
+    g.beginPath(); g.moveTo(...scr(a)); g.lineTo(...scr(b)); g.stroke();
+  });
+  g.font = '600 12px system-ui,"Segoe UI",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  plan.wps.forEach((p, i) => {
+    const q = clip(p); if (q[2] < 30 || i > 119) return;
+    const [x, y] = scr(q);
+    g.beginPath(); g.arc(x, y, 10, 0, 7); g.fillStyle = 'rgba(123,31,162,.9)'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.stroke();
+    g.fillStyle = '#fff'; g.fillText(i + 1, x, y + 0.5);
+  });
+}
+function simKey(e, k) {
+  if (/SELECT/.test(e.target.tagName) && k !== 'Escape') return;
+  const play = () => $('simplay').click();
+  const act = { ' ': play, Escape: () => stopSim(), ArrowLeft: () => seek(sim.t - (e.shiftKey ? 30 : 5)), ArrowRight: () => seek(sim.t + (e.shiftKey ? 30 : 5)),
+    ArrowUp: () => simSpeed(1), ArrowDown: () => simSpeed(-1) }[k];
+  if (!act) return;
+  e.preventDefault(); act();
+}
+function simSpeed(d) { const s = $('simrate'); s.selectedIndex = clamp(s.selectedIndex + d, 0, s.options.length - 1); if (sim) sim.rate = +s.value; }
+function initSim() {
+  window.planSim = { stop: stopSim };
+  $('plansim').onclick = startSim;
+  $('simplay').onclick = () => { if (!sim) return; if (sim.t >= sim.total) { seek(0); sim.playing = true; } else sim.playing = !sim.playing; $('simplay').textContent = sim.playing ? 'Pause' : 'Play'; };
+  $('simback').onclick = () => { if (sim) seek(0); };
+  $('simexit').onclick = () => stopSim();
+  $('simpos').oninput = () => { if (sim) seek(+$('simpos').value / 1000 * sim.total); };
+  $('simpos').onchange = () => $('simpos').blur();
+  $('simrate').onchange = () => { if (sim) sim.rate = +$('simrate').value; $('simrate').blur(); };
 }
 
 // ---- Airspace along the route, from the hub (the same data as the Map tab) ----
@@ -718,6 +1157,10 @@ function tool(name) {
     for (const w of plan.wps) if (kindOf(w) !== 'approach') w.alt = Math.round(clamp(groundAt(w.lat, w.lon) - g0 + opt.alt, -100, 6000));
     C.fixHeights(plan, groundAt, opt.clear, sums());
     say(`Heights set ${fmtH(opt.alt)} above the ground, and raised where a leg needed it`, 6000);
+  } else if (name === 'simplify') {
+    const next = C.simplify(plan.wps, 15), n = plan.wps.length - next.length;
+    if (!n) return say('No waypoint can go without changing the shape of the route');
+    plan.wps = next; picked.clear(); say(`Removed ${n} waypoint${n === 1 ? '' : 's'} that added less than ${fmtH(15)} of shape. Undo brings them back.`, 6000);
   } else if (name === 'level') { for (const w of plan.wps) w.alt = Math.round(opt.alt); say(`Every height set to ${fmtH(opt.alt)}`); }
   else if (name === 'print') return printLog();
   remember(before); sel = -1; changed();
@@ -732,7 +1175,37 @@ function printLog() {
 }
 
 // ---- Buttons, pointer handling and the frame loop ----
+// metric range of each flight setting's slider, and how it is shown
+const SLIDERS = { planalt: ['len', 10, 400, 'alt'], planmin: ['len', 0, 150, 'clear'], planspd: ['spd', 5, 45, 'speed'], planbank: ['', 10, 55, 'bank'], planloiter: ['len', 30, 300, 'loiter'], planclimb: ['', 5, 45, 'climb'], planwspd: ['spd', 0, 25, 'wind'], planendure: ['', 0, 120, 'endure'] };
+function initSliders() {
+  for (const id in SLIDERS) {
+    const box = $(id), label = box.parentElement, r = document.createElement('input');
+    r.type = 'range'; r.id = id + 'r'; r.setAttribute('aria-label', label.textContent.trim());
+    label.classList.add('slide'); box.after(r);
+    r.oninput = () => { box.value = r.value; box.onchange(); };
+  }
+  const wrap = document.createElement('div'); wrap.id = 'winddial'; wrap.innerHTML = dialSVG('wind', opt.windFrom, 'Wind from');
+  $('planwdir').after(wrap);
+  for (const [id, by] of [['planlaps', 0]]) {
+    const box = $(id), minus = document.createElement('button'), plus = document.createElement('button'), row = document.createElement('span');
+    row.className = 'stepper'; minus.type = plus.type = 'button'; minus.className = plus.className = 'chip'; minus.textContent = '−'; plus.textContent = '+';
+    box.before(row); row.append(minus, box, plus);
+    const step = (d) => (e) => { e.preventDefault(); box.value = Math.max(by, Math.min(100, (plan.laps || by) + d)) || ''; box.onchange(); };
+    minus.onclick = step(-1); plus.onclick = step(1);
+  }
+}
+function syncSliders() {
+  const show = { len: (m) => CV.len(m), spd: (m) => CV.spd(m), '': (m) => m };
+  for (const id in SLIDERS) {
+    const [unit, min, max, key] = SLIDERS[id], r = $(id + 'r'); if (!r) continue;
+    const v = Math.round(show[unit](opt[key]));
+    r.min = Math.min(v, Math.round(show[unit](min))); r.max = Math.max(v, Math.round(show[unit](max)));
+    if (document.activeElement !== r) r.value = v;
+  }
+  if (!dialDrag) document.querySelector('#winddial path')?.setAttribute('transform', `rotate(${Math.round(opt.windFrom)} 42 42)`);
+}
 function syncControls() {
+  syncSliders();
   const set = (id, v) => { if (document.activeElement !== $(id)) $(id).value = v; };
   set('planalt', Math.round(CV.len(opt.alt))); set('planmin', Math.round(CV.len(opt.clear))); set('planspd', Math.round(CV.spd(opt.speed)));
   set('planbank', opt.bank); set('planloiter', Math.round(CV.len(opt.loiter))); set('planclimb', opt.climb); set('planwdir', Math.round(opt.windFrom)); set('planwspd', Math.round(CV.spd(opt.wind))); set('planendure', opt.endure || '');
@@ -743,7 +1216,7 @@ function syncControls() {
   for (const e of document.querySelectorAll('.planspdu')) e.textContent = UN.spd();
   $('planimg').textContent = opt.img === 'sat' ? 'Imagery: Satellite' : 'Imagery: Map';
   $('plandrag').textContent = opt.drag === 'move' ? 'Drag moves: Position' : 'Drag moves: Height';
-  $('planundo').disabled = !undo.length;
+  $('planundo').disabled = !undo.length; $('planredo').disabled = !redo.length;
   for (const b of $('planshow').children) b.classList.toggle('on', b.dataset.show === opt.show);
   $('plangrid').dataset.show = opt.show;
   $('planhint').textContent = !plan.home ? 'Click where you will take off' : !plan.wps.length ? 'Now click to add waypoints' : adding !== 'wp' ? `Click where the ${KINDS[adding].name.toLowerCase()} goes` : '';
@@ -775,13 +1248,21 @@ function initControls() {
   $('plansmooth').onclick = () => { remember(); plan.smooth = !plan.smooth; changed(); };
   $('plantool').onchange = () => { const v = $('plantool').value; $('plantool').value = ''; $('plantool').blur(); tool(v); };
   $('planitem').addEventListener('change', editItem);
+  $('planitem').addEventListener('input', editItem);
+  $('planitem').addEventListener('click', (e) => { const b = e.target.closest('button[data-v]'); if (!b || !plan.wps[sel]) return; remember(); setField(plan.wps[sel], b.dataset.f, +b.dataset.v); $('planitem')._h = null; changed(); });
+  initSliders(); initDials(); initList(); initSim();
+  $('planredo').onclick = () => undoStep(redo, undo);
+  $('plankeys').onclick = () => help(true);
+  $('planhelpbody').innerHTML = KEYS.map(([k, v]) => `<kbd>${k}</kbd><span>${v}</span>`).join('');
+  $('planhelpx').onclick = () => help(false);
+  $('planhelp').addEventListener('click', (e) => { if (e.target === $('planhelp')) help(false); });
+  document.addEventListener('pointerdown', (e) => { if (!$('planmenu').contains(e.target)) closeMenu(); }, true);
+  window.addEventListener('scroll', closeMenu, { passive: true });
+  window.addEventListener('keydown', onKey);
+  $('planrows').addEventListener('contextmenu', (e) => { const tr = e.target.closest('tr[data-i]'); if (tr && e.target.tagName !== 'INPUT') { e.preventDefault(); pointMenu(+tr.dataset.i, e.clientX, e.clientY); } });
   $('planitem').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
   window.addEventListener('afterprint', () => document.body.classList.remove('printlog'));
-  window.addEventListener('keydown', (e) => { if (view === 'plan' && (e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName)) { e.preventDefault(); $('planundo').click(); } });
-  $('planshow').onclick = (e) => {
-    const v = e.target.dataset.show; if (!v) return;
-    opt.show = v; shown = ''; changed();
-  };
+  $('planshow').onclick = (e) => { const v = e.target.dataset.show; if (v) show(v); };
   if (window.isSecureContext && navigator.geolocation) $('planloc').style.display = ''; // browsers only offer it over https or on this computer
   $('planloc').onclick = () => navigator.geolocation.getCurrentPosition(({ coords }) => {
     setOrigin(coords.latitude, coords.longitude); cam.dist = 3000; mesh.R = 0; rememberPlace();
@@ -791,7 +1272,7 @@ function initControls() {
   $('plandrag').onclick = () => { opt.drag = opt.drag === 'move' ? 'alt' : 'move'; changed(); };
   $('planfit').onclick = frameRoute;
   $('plantop').onclick = () => { cam.yaw = 0; cam.pit = cam.pit > 1.4 ? 0.75 : 1.5; dirty3d = true; };
-  $('planundo').onclick = () => { const s = undo.pop(); if (!s) return; Object.assign(plan, JSON.parse(s)); sel = -1; changed(); };
+  $('planundo').onclick = () => undoStep(undo, redo);
   $('planclear').onclick = () => { if (!(plan.home || plan.wps.length) || !confirm('Delete the whole route?')) return; remember(); plan.home = null; plan.wps = []; plan.laps = 1; sel = -1; changed(); };
   $('planhere').onclick = () => { if (!Home) return; remember(); plan.home = { lat: Home.lat, lon: Home.lon }; sel = -2; frameRoute(); changed(); };
   $('planexp').onclick = () => {
@@ -833,7 +1314,7 @@ function initControls() {
       if (plan.wps.length >= MAX_WPS) return say('A plan holds at most ' + MAX_WPS + ' items');
       const w = plan.wps[i], p = i ? plan.wps[i - 1] : plan.home || w;
       remember(); plan.wps.splice(i, 0, { lat: (p.lat + w.lat) / 2, lon: (p.lon + w.lon) / 2, alt: i ? Math.round((p.alt + w.alt) / 2) : w.alt }); sel = i; changed();
-    } else if (e.target.tagName !== 'INPUT') { sel = i; document.activeElement?.blur?.(); dirtyAll = true; }
+    } else if (e.target.tagName !== 'INPUT') select(i, e);
   });
   $('planrows').addEventListener('change', (e) => {
     const i = +e.target.closest('tr').dataset.i, v = +e.target.value;
@@ -844,7 +1325,13 @@ function initControls() {
 
   // the 3D view: drag to turn, right-drag to slide, wheel or pinch to zoom, click the ground to add, drag a number to move it
   const box = $('plan3d'), pts = new Map();
-  let drag = null, pinch = 0;
+  let drag = null, pinch = 0, calloff = () => {};
+  const handleAt = (x, y, touch) => { let hit = null; for (const m of handles) { const d = Math.hypot(m.x - x, m.y - y); if (d < (touch ? 26 : 16) && (!hit || d < hit.d)) hit = { ...m, d }; } return hit; };
+  const menu3d = (x, y, cx, cy, touch) => {
+    const hit = handleAt(x, y, touch);
+    if (hit) return pointMenu(hit.i, cx, cy);
+    const g = pickGround(x, y); if (g) { const q = toLL(...g); groundMenu(q.lat, q.lon, cx, cy); }
+  };
   const at = (e) => { const r = box.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   const zoom = (f) => { cam.dist = clamp(cam.dist * f, 150, 60000); dirty3d = true; };
   box.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -854,9 +1341,9 @@ function initControls() {
     box.setPointerCapture(e.pointerId); box.focus({ preventScroll: true });
     const [x, y] = at(e); pts.set(e.pointerId, [x, y]);
     if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch = Math.hypot(a[0] - b[0], a[1] - b[1]); drag = { kind: 'two', x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 }; return; }
-    let hit = null;
-    for (const m of handles) { const d = Math.hypot(m.x - x, m.y - y); if (d < (e.pointerType === 'touch' ? 26 : 16) && (!hit || d < hit.d)) hit = { ...m, d }; }
-    if (hit && e.button === 0) { sel = hit.i; drag = { kind: 'point', i: hit.i, x, y, sx: x, sy: y, moved: false, before: snapshot(), dx: hit.x - x, dy: hit.y - y }; dirtyAll = true; }
+    const hit = handleAt(x, y, e.pointerType === 'touch');
+    closeMenu(); calloff = longPress(e, () => { drag = null; menu3d(x, y, e.clientX, e.clientY, true); });
+    if (hit && e.button === 0) { select(hit.i, e); drag = { kind: 'point', i: hit.i, x, y, sx: x, sy: y, moved: false, before: snapshot(), dx: hit.x - x, dy: hit.y - y }; dirtyAll = true; }
     else drag = { kind: e.button === 2 || e.button === 1 || e.ctrlKey ? 'pan' : 'turn', x, y, sx: x, sy: y, moved: false, button: e.button };
   });
   const pan = (dx, dy) => {
@@ -872,6 +1359,7 @@ function initControls() {
       if (d > 0) zoom(pinch / d); pan(mx - drag.x, my - drag.y); pinch = d; drag.x = mx; drag.y = my; return;
     }
     if (!drag.moved && Math.hypot(x - drag.sx, y - drag.sy) < 5) return;
+    calloff();
     const dx = x - drag.x, dy = y - drag.y; drag.x = x; drag.y = y; drag.moved = true; dirty3d = true;
     if (drag.kind === 'turn') { cam.yaw += dx * 0.006; cam.pit = clamp(cam.pit + dy * 0.006, 0.06, 1.55); }
     else if (drag.kind === 'pan') pan(dx, dy);
@@ -885,22 +1373,29 @@ function initControls() {
     }
   });
   const end = (e) => {
+    calloff();
     if (!pts.delete(e.pointerId) || !drag) return;
+    if (e.type === 'pointerup' && !drag.moved && (drag.button === 2 || (drag.kind === 'point' && e.button === 2))) { const [x, y] = at(e); drag = null; return menu3d(x, y, e.clientX, e.clientY); }
     if (drag.kind === 'point' && drag.moved) remember(drag.before);
-    else if (drag.kind === 'turn' && !drag.moved && e.type === 'pointerup' && drag.button === 0) { const hit = pickGround(drag.sx, drag.sy); if (hit) { const q = toLL(...hit); addPoint(q.lat, q.lon); } }
+    else if (drag.kind === 'turn' && !drag.moved && e.type === 'pointerup' && drag.button === 0 && !e.shiftKey) { const hit = pickGround(drag.sx, drag.sy); if (hit) { const q = toLL(...hit); addPoint(q.lat, q.lon); } }
     drag = null; dirtyAll = true;
   };
   box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end);
-  box.addEventListener('keydown', (e) => { if ((e.key === 'Delete' || e.key === 'Backspace') && sel !== -1) { e.preventDefault(); removePoint(sel); } });
 
   const c = $('planprof'), py = (e) => e.clientY - c.getBoundingClientRect().top;
   c.addEventListener('pointerdown', (e) => {
     if (!prof) return;
+    if (e.button !== 0) return;
     const x = e.clientX - c.getBoundingClientRect().left, y = py(e), hit = prof.dots.find((d) => Math.hypot(d.x - x, d.y - y) < 18);
     if (!hit) return;
     c.setPointerCapture(e.pointerId); remember(); profDrag = sel = hit.i; dirtyAll = true;
   });
   c.addEventListener('pointermove', (e) => { if (profDrag != null && prof) setAlt(profDrag, prof.toAlt(py(e))); });
+  c.addEventListener('contextmenu', (e) => {
+    if (!prof) return;
+    const r = c.getBoundingClientRect(), hit = prof.dots.find((d) => Math.hypot(d.x - e.clientX + r.left, d.y - e.clientY + r.top) < 18);
+    if (hit) { e.preventDefault(); pointMenu(hit.i, e.clientX, e.clientY); }
+  });
   const stop = () => { if (profDrag != null) { profDrag = null; dirtyAll = true; } };
   c.addEventListener('pointerup', stop); c.addEventListener('pointercancel', stop);
 }

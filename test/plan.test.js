@@ -79,14 +79,16 @@ const inavAccepts = (items) => items.every((m, i) => {
 test('a holding pattern is a racetrack on the right side, repeated with a jump and left from the fix', () => {
   const fix = at(2000, 0, 100, { kind: 'race', course: 0, leg: 600, width: 200, side: 1, laps: 3 });
   const { items } = P.compile({ home, wps: [at(500, 0), fix, at(3000, 0)], rth: true });
-  assert.deepEqual(items.map((m) => m.action), ['WAYPOINT', 'WAYPOINT', 'WAYPOINT', 'WAYPOINT', 'WAYPOINT', 'WAYPOINT', 'WAYPOINT', 'JUMP', 'WAYPOINT', 'WAYPOINT', 'RTH']);
-  const jump = items[7];
+  // waypoint 1, then the fix, a half circle, the outbound leg, the other half circle; the jump; the fix again; waypoint 3
+  assert.deepEqual(items.map((m) => m.action), [...Array(15).fill('WAYPOINT'), 'JUMP', 'WAYPOINT', 'WAYPOINT', 'RTH']);
+  const jump = items[15];
   assert.deepEqual([jump.p1, jump.p2], [2, 2], 'back to the fix, twice more');
   assert.ok(inavAccepts(items));
   const east = (m) => P.metres(home, { lat: home.lat, lon: m.lon });
-  assert.ok(east(items[3]) > 199 && items[3].lon > home.lon, 'right turns after a northbound inbound leg put the pattern to the east');
-  assert.ok(Math.abs(P.metres(items[3], items[4]) - 600) < 1, 'the outbound leg');
-  assert.ok(P.metres(items[8], fix) < 0.1);
+  assert.ok(east(items[7]) > 199 && items[7].lon > home.lon, 'right turns after a northbound inbound leg put the pattern to the east');
+  assert.ok(Math.abs(P.metres(items[7], items[8]) - 600) < 1, 'the outbound leg');
+  for (const m of items.slice(1, 8)) assert.ok(Math.abs(P.metres(m, P.offset(fix, 90, 100)) - 100) < 1, 'on the half circle');
+  assert.ok(P.metres(items[16], fix) < 0.1);
   const once = P.compile({ home, wps: [at(500, 0), { ...fix, laps: 1 }] }).items;
   assert.ok(!once.some((m) => m.action === 'JUMP'));
 });
@@ -151,7 +153,7 @@ test('wind changes the heading and the time', () => {
 test('time and distance include holds and laps', () => {
   const opt = { speed: 20, loiter: 75 };
   const one = P.analyse({ home, wps: [at(1000, 0, 100, { kind: 'race', laps: 1 })] }, flat, 30, 30, opt), four = P.analyse({ home, wps: [at(1000, 0, 100, { kind: 'race', laps: 4 })] }, flat, 30, 30, opt);
-  const lap = 2 * 600 + 4 * Math.hypot(100, 100);
+  const lap = 2 * 600 + 12 * 200 * Math.sin(15 * Math.PI / 180); // two straights, and two half circles of six chords
   assert.ok(Math.abs((four.length - one.length) - 3 * lap) < 5);
   const held = P.analyse({ home, wps: [at(1000, 0, 100, { kind: 'orbit', time: 300 })] }, flat, 30, 30, opt);
   assert.ok(Math.abs(held.per[0].time - held.per[0].eta - 300) < 1, 'five minutes after arriving');

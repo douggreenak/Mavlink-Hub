@@ -426,6 +426,12 @@ autopilot missions.
 On a wide screen the map, 3D view, height profile and route controls fit on one screen; the flight log is below. The
 **Map / Both / 3D** buttons choose which view gets the space, and **My location** (over https) jumps to where you are.
 
+- **Edit:** right-click (or press and hold) a waypoint or the ground for a menu. Drag the **≡** handles in the waypoint
+  list to change the flying order. Shift-click, ⌘/Ctrl-click or Shift-drag a box on the map to work on many at once.
+- **Shape:** drag a **+** dot to bend a leg through a new point, or the yellow squares to turn and size a pattern.
+  Heights, distances and courses are set with sliders and compass dials.
+- **Simulate:** plays the route in 3D Vision with the flight display. It stops by itself if the aircraft sends telemetry.
+- **Keys:** press **?** for the list (undo and redo, save, delete, nudge, raise, views, simulate).
 - **Add:** click either view. The first click sets the launch point (H); each one after that adds a waypoint.
 - **Move:** drag a waypoint or pattern in either view. For height, drag its dot in the side view, type it, or
   Shift-drag it in 3D (on a touch screen, switch *Drag moves* to *Height*).

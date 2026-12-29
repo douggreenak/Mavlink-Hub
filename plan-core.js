@@ -76,8 +76,10 @@ function shape(w) {
     // The fix is where the inbound leg ends. Turn there, fly the outbound leg, turn again, come back.
     const c = f('course'), s = f('side'), leg = f('leg'), r = f('width') / 2, side = c + 90 * s;
     const fix = at, abeam = offset(fix, side, 2 * r), far = offset(abeam, c + 180, leg), start = offset(far, side + 180, 2 * r);
-    const apex1 = offset(offset(fix, side, r), c, r), apex2 = offset(offset(start, side, r), c + 180, r);
-    const pts = [fix, apex1, abeam, far, apex2, start].map((p) => P(p)), laps = f('laps');
+    // each end is a half circle, drawn with enough points that the aircraft flies it as one smooth turn
+    const steps = clampN(Math.floor(Math.PI * r / 40), 2, 6);
+    const turn = (from, first) => { const centre = offset(from, side, r); return Array.from({ length: steps - 1 }, (_, k) => offset(centre, first + 180 * (k + 1) / steps * s, r)); };
+    const pts = [fix, ...turn(fix, side + 180), abeam, far, ...turn(start, side), start].map((p) => P(p)), laps = f('laps');
     // INAV repeats a stretch with a jump. After the last lap, carry on to the fix once more and leave from it.
     if (laps > 1) pts.push({ jump: { to: 0, times: laps - 1 } });
     pts.push(P(fix));
@@ -200,6 +202,58 @@ function compile(plan, opt = {}) {
   return { items, path, counts, notes, radius, laps: lapItems ? laps : 1, lands: !!lands, circles: !!circles };
 }
 
+// ---- The route as it will be flown, for the simulator: the mission items run in order, jumps and circles and all ----
+// Returns points {lat,lon,alt,item} (item: which planned item, -1 = going home). Endless laps and circles are flown a few times.
+function flightTrack(plan, opt = {}) {
+  const { items, circles } = compile(plan, opt), { home } = plan, loiter = opt.loiter || 75, speed = opt.speed || 18;
+  if (!home || !items.length) return [];
+  const out = [{ lat: home.lat, lon: home.lon, alt: 0, item: 0 }], left = new Map();
+  const fly = (p, item) => out.push({ lat: p.lat, lon: p.lon, alt: p.alt, item });
+  const around = (c, item, turns) => {
+    const prev = out[out.length - 1], from = metres(prev, c) > 1 ? bearing(c, prev) : 0;
+    for (let j = 0; j <= 24 * turns; j++) fly({ ...offset(c, from + j * 15, loiter), alt: c.alt }, item);
+  };
+  for (let k = 0, n = 0; k < items.length && n < 4000; k++, n++) {
+    const it = items[k];
+    if (it.action === 'JUMP') {
+      const times = it.p2 < 0 ? 2 : it.p2, done = left.get(k) || 0;
+      if (done < times) { left.set(k, done + 1); k = it.p1 - 2; } else left.delete(k);
+      continue;
+    }
+    if (it.action === 'RTH') {
+      const last = out[out.length - 1];
+      fly({ lat: home.lat, lon: home.lon, alt: last.alt }, -1);
+      if (it.p1) fly({ lat: home.lat, lon: home.lon, alt: 0 }, -1);
+      continue;
+    }
+    fly(it, it.item);
+    if (it.action === 'POSHOLD_TIME') around(it, it.item, Math.max(1, Math.min(8, Math.round(it.p1 * speed / (2 * Math.PI * loiter)))));
+  }
+  if (circles) around({ ...out[out.length - 1] }, plan.wps.length - 1, 2);
+  return out;
+}
+
+// Fewer waypoints for the same shape: ordinary waypoints that are within `tolerance` metres of the line their neighbours
+// make are dropped (Ramer-Douglas-Peucker, in three dimensions). Patterns are kept. Returns the new list.
+function simplify(wps, tolerance) {
+  const lat0 = wps.length ? wps[0].lat : 0;
+  const xyz = wps.map((w) => [w.lon * R_M * Math.cos(lat0 * RAD), w.lat * R_M, w.alt]);
+  const off = (p, a, b) => {
+    const ab = b.map((v, i) => v - a[i]), ap = p.map((v, i) => v - a[i]), len = ab.reduce((s, v) => s + v * v, 0);
+    const t = len ? clampN(ab.reduce((s, v, i) => s + v * ap[i], 0) / len, 0, 1) : 0;
+    return Math.hypot(...ap.map((v, i) => v - ab[i] * t));
+  };
+  const keep = new Set(wps.map((w, i) => (kindOf(w) !== 'wp' || i === 0 || i === wps.length - 1 ? i : -1)).filter((i) => i >= 0));
+  const split = (a, b) => {
+    let far = -1, most = tolerance;
+    for (let i = a + 1; i < b; i++) { const d = off(xyz[i], xyz[a], xyz[b]); if (d > most) { most = d; far = i; } }
+    if (far >= 0) { keep.add(far); split(a, far); split(far, b); }
+  };
+  const fixed = [...keep].sort((a, b) => a - b);
+  for (let k = 1; k < fixed.length; k++) split(fixed[k - 1], fixed[k]);
+  return wps.filter((_, i) => keep.has(i));
+}
+
 // ---- Wind: the heading that holds a course, and the speed over the ground (null if the wind is too strong to make any) ----
 function windTriangle(course, tas, windFrom, windSpeed) {
   const a = (windFrom - course) * RAD, cross = windSpeed * Math.sin(a), head = windSpeed * Math.cos(a);
@@ -255,7 +309,7 @@ function analyse(plan, ground, minClear = 30, step = 30, opt = {}) {
     const mine = res.legs.filter((l) => l.to === i), kind = kindOf(w);
     const counted = mine.filter((l) => !l.after);
     let len = sum(counted, 'len'), time = sum(counted, 'time');
-    if (kind === 'race') { const laps = field(w, 'laps'), lap = mine.slice(1, 7); len += (laps - 1) * sum(lap, 'len'); time += (laps - 1) * sum(lap, 'time'); }
+    if (kind === 'race') { const laps = field(w, 'laps'), lap = mine.slice(1, shape(w).pts.filter((p) => !p.jump).length); len += (laps - 1) * sum(lap, 'len'); time += (laps - 1) * sum(lap, 'time'); }
     if (kind === 'orbit') time += field(w, 'time') - sum(counted.slice(-25), 'time'); // the drawn circle is one turn; the hold lasts as long as asked
     const reach = mine.findIndex((l) => l.end), eta = clock + sum(mine.slice(0, reach + 1), 'time');
     res.time += time - sum(counted, 'time'); res.length += len - sum(counted, 'len'); clock += time;
@@ -384,6 +438,6 @@ function fromMission(xml) {
   return { plan, skipped };
 }
 
-const api = { MAX_WPS, KINDS, kindOf, field, clean, lapsOf, metres, bearing, offset, turnRadius, shape, flyBy, compile, windTriangle, analyse, fixHeights, reverse, crosses, toMission, fromMission, itemsXml };
+const api = { MAX_WPS, KINDS, kindOf, field, clean, lapsOf, metres, bearing, offset, turnRadius, shape, flyBy, compile, windTriangle, analyse, fixHeights, reverse, crosses, flightTrack, simplify, toMission, fromMission, itemsXml };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.PlanCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);

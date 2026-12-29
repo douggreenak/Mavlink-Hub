@@ -205,6 +205,28 @@ body.planning main{max-width:none}
 .planitem{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--out)}
 .planitem input{width:84px;font:inherit;padding:4px 8px;border-radius:8px;border:1px solid var(--out);background:var(--sl);color:var(--ink)}
 .cloudlist{list-style:none;margin:0;padding:0;max-height:220px;overflow:auto;font-size:13px}.cloudlist li{display:flex;gap:10px;align-items:center;padding:5px 0;border-top:1px solid var(--out)}.cloudlist b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.wplist{list-style:none;margin:0;padding:0;max-height:260px;overflow:auto;border:1px solid var(--out);border-radius:8px;user-select:none}.wplist:empty{display:none}
+.wplist li{display:flex;align-items:center;gap:8px;padding:5px 8px;border-top:1px solid var(--out);cursor:pointer;font-size:13px}.wplist li:first-child{border-top:0}
+.wplist li.sel{background:var(--pc);color:var(--opc)}.wplist li .grip{cursor:grab;touch-action:none;opacity:.55;padding:0 2px}.wplist li b{min-width:22px}.wplist li .what{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wplist li.dropat{box-shadow:inset 0 3px 0 var(--opc)}.wplist li.dropafter{box-shadow:inset 0 -3px 0 var(--opc)}.wplist li button{border:0;background:transparent;color:inherit;cursor:pointer;font-size:16px;line-height:1;padding:0 4px}
+#planmenu{display:none;position:fixed;z-index:1200;min-width:190px;max-height:80vh;overflow:auto;margin:0;padding:6px;font-size:13px;box-shadow:0 6px 24px rgba(0,0,0,.35)}
+#planmenu button{display:flex;justify-content:space-between;gap:18px;width:100%;border:0;background:transparent;color:var(--ink);text-align:left;padding:6px 10px;border-radius:6px;cursor:pointer;font:inherit}#planmenu button:hover,#planmenu button:focus-visible{background:var(--sh)}#planmenu button:disabled{opacity:.4;cursor:default}#planmenu button kbd{opacity:.55;font:inherit}
+#planmenu hr{border:0;border-top:1px solid var(--out);margin:4px 0}#planmenu h4{margin:4px 10px;font-size:12px;color:var(--mute);font-weight:500}
+#planhelpbody{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;font-size:13px;margin-bottom:12px}#planhelpbody kbd{font:inherit;font-weight:600;white-space:nowrap}
+.ctl{display:grid;grid-template-columns:1fr auto auto;gap:2px 6px;align-items:center;width:100%;min-width:0}.ctl>span:first-child{color:var(--mute)}.ctl input[type=range]{grid-column:1/-1;width:100%;margin:0;accent-color:#1a73e8}
+.planitem .ctl input[type=number],.pform .ctl input[type=number]{width:64px;box-sizing:border-box;text-align:right;border-color:transparent;background:var(--sh);color:var(--ink)}
+.ctl.wide{grid-column:1/-1}
+.dial{grid-column:1/-1;justify-self:center;width:84px;height:84px;cursor:grab;touch-action:none;border-radius:50%}.dial circle{fill:var(--sh);stroke:var(--out)}.dial text{fill:var(--mute);font-size:10px;text-anchor:middle;dominant-baseline:middle}.dial path{fill:#1a73e8}
+.two{display:inline-flex;border:1px solid var(--out);border-radius:8px;overflow:hidden}.two button{border:0;background:transparent;color:var(--ink);font:inherit;padding:4px 12px;cursor:pointer}.two button.on{background:var(--pc);color:var(--opc)}
+.pathadd{width:14px;height:14px;border-radius:50%;background:#fff;border:2px solid #2F80ED;color:#2F80ED;font:700 11px/10px system-ui;text-align:center;box-sizing:border-box;opacity:.85}
+.grab{width:18px;height:18px;border-radius:4px;background:#ffd84a;border:2px solid #10161f;box-sizing:border-box;cursor:grab}
+.many .wpm{width:14px!important;height:14px!important;font-size:0;margin:5px}.wpm.grp{border:3px solid #ffd84a!important}.many .wpm.sel{width:24px!important;height:24px!important;font-size:12px;margin:0}
+body.simming #link,body.simming #arm,body.simming #bars{display:none}#simbar{display:none}body.simming #simbar{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;margin-top:8px}#simpos{flex:1;min-width:160px;accent-color:#1a73e8}
+.simtag{font-weight:700;font-size:12px;letter-spacing:.08em;padding:4px 10px;border-radius:8px;background:#e8a100;color:#111}
+#simov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;display:none}body.simming #simov{display:block}
+body.simming #v3dWrap{height:calc(100vh - 260px)}
+.pform label.slide{grid-column:1/-1;display:grid;grid-template-columns:1fr 64px;align-items:center;gap:2px 8px}.pform label.slide .planin{width:64px;text-align:right;border-color:transparent;background:var(--sh)}.pform label.slide input[type=range]{grid-column:1/-1;width:100%;margin:0;accent-color:#1a73e8}
+#winddial{display:flex;justify-content:center;margin-top:4px}.stepper{display:flex;gap:4px}.stepper .planin{flex:1;min-width:0;text-align:center}.stepper button{flex:none;min-width:30px}
 .planchecks{margin:0;padding:0;list-style:none;font-size:13px}.planchecks li{padding:4px 0 4px 20px;position:relative}
 .planchecks li::before{content:'';position:absolute;left:3px;top:10px;width:9px;height:9px;border-radius:50%;background:var(--out)}
 .planchecks li.hit::before{background:#c5221f}.planchecks li.low::before{background:#e8a100}
@@ -271,6 +293,14 @@ body.planning main{max-width:none}
   <div id="v3dLoad"><div id="v3dSpin"></div><div id="v3dLoadTxt">Loading terrain…</div></div>
   <canvas id="gl3d"></canvas>
   <canvas id="hud3d"></canvas>
+  <canvas id="simov"></canvas>
+ </div>
+ <div id="simbar">
+  <span class="simtag">SIMULATION</span>
+  <button class="chip on" id="simplay" title="Space">Pause</button><button class="chip" id="simback" title="From the start">⏮</button>
+  <input type="range" id="simpos" min="0" max="1000" value="0" aria-label="Position along the route"><span id="simtime" class="small"></span>
+  <select id="simrate" class="plansel" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option><option value="16">16×</option></select>
+  <span id="simnext" class="small mute"></span><button class="chip" id="simexit" title="Esc">Back to plan</button>
  </div>
 </div>
 <div id="plan" class="view">
@@ -288,7 +318,7 @@ body.planning main{max-width:none}
     <button class="chip" id="planimg">Imagery: Satellite</button><button class="chip" id="planfit">Fit route</button><button class="chip" id="planloc" style="display:none">My location</button>
     <button class="chip" id="planhere" style="display:none">Launch from the aircraft's home</button>
     <span class="pgap"></span>
-    <button class="chip" id="planundo">Undo</button><button class="chip" id="planclear">Clear</button>
+    <button class="chip on" id="plansim" title="Fly the route on screen (Space)">▶ Simulate</button><button class="chip" id="planundo" title="Undo (Ctrl or ⌘ Z)">↶ Undo</button><button class="chip" id="planredo" title="Redo (Shift with Ctrl or ⌘ Z)">↷ Redo</button><button class="chip" id="planclear">Clear</button><button class="chip" id="plankeys" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">⌨</button>
    </div>
    <div class="plangrid" id="plangrid">
     <div id="planmap"></div>
@@ -309,9 +339,14 @@ body.planning main{max-width:none}
      <label>Click adds<select id="planadd" class="plansel"></select></label>
      <label>At the end<select id="planend" class="plansel"><option value="home">Return to launch</option><option value="land">Return and land</option><option value="circle">Circle the last point</option></select></label>
      <label title="How many times to fly the route. Empty: until you take over">Laps<input type="number" class="planin" id="planlaps" min="0" max="100" placeholder="∞"></label>
-     <label>Tools<select id="plantool" class="plansel"><option value="">Choose…</option><option value="raise">Raise to clear terrain</option><option value="follow">Follow the terrain</option><option value="level">Set every height the same</option><option value="reverse">Reverse the route</option><option value="print">Print flight log</option></select></label>
+     <label>Tools<select id="plantool" class="plansel"><option value="">Choose…</option><option value="raise">Raise to clear terrain</option><option value="follow">Follow the terrain</option><option value="level">Set every height the same</option><option value="reverse">Reverse the route</option><option value="simplify">Remove unneeded waypoints</option><option value="print">Print flight log</option></select></label>
     </div>
     <button class="chip" id="plansmooth" title="Round each corner with extra waypoints, as an airliner's navigator does">Smooth turns: On</button>
+    </div>
+   <div class="card small" id="plansel">
+    <h2>Waypoints<span id="plancount" class="mute small"></span></h2>
+    <ul id="planwps" class="wplist" aria-label="Waypoints in flying order. Drag to reorder."></ul>
+    <div id="planbulk" class="pbtns"></div>
     <div id="planitem" class="planitem"></div>
    </div>
    <div class="card" id="cloudcard" style="display:none"><h2>Cloud flight plans</h2>
@@ -339,6 +374,8 @@ body.planning main{max-width:none}
   <p class="mute small" style="margin:10px 0 0">Planning only: nothing is sent to the aircraft. To fly a route, export it and load the file in INAV Configurator. <span id="plannedfor"><span id="plandir"></span></span> The terrain check does not see trees, buildings or wires.</p></div>
 </div>
 <div id="navlog"></div>
+<div id="planmenu" class="card" role="menu"></div>
+<div id="planhelp" class="dlg"><div class="card"><h2>Keyboard shortcuts</h2><div id="planhelpbody"></div><button class="chip" id="planhelpx" style="cursor:pointer">Close</button></div></div>
 <div id="maps" class="view">
  <div class="mrow"><button class="chip on" data-ml="street">Street</button><button class="chip" data-ml="sat">Satellite</button><button class="chip" data-ml="terrain">Terrain (3D)</button>
   <label class="chip"><input type="checkbox" id="omcov" checked> Show saved areas</label><span id="omzs" class="mute small"></span></div>
@@ -983,7 +1020,7 @@ function v3dTexUpdate(gl,mode,org,lat,lon,now){
   if(V3T.busy>=12)break;
   const L=V3T.L[li],k=layer+'/'+L.z+'/'+x+'/'+y,old=V3T.imgs.get(k);
   if(old&&!(old.s==='fail'&&now-old.at>30))continue;
-  const e={img:new Image(),s:'load',at:0};V3T.imgs.set(k,e);V3T.busy++;
+  const e={img:new Image(),s:'load',at:0};V3T.imgs.set(k,e);V3T.busy++;e.img.crossOrigin='anonymous';
   e.img.onload=()=>{e.s='ok';V3T.busy--;for(const l of V3T.L)l.dirty=true};
   e.img.onerror=()=>{e.s='fail';e.at=performance.now()/1000;V3T.busy--;V3T.fail++};
   e.img.src='/tiles/'+k}
@@ -1185,6 +1222,7 @@ function v3dFrame(dt){
   if(ready)eye[1]=Math.max(eye[1],v3dElev(eye[0],eye[2])+2);
  }
  const VW=M4.lookAt(new Float32Array(16),eye,ctr,up),PR=M4.persp(new Float32Array(16),v3dFov,W/H,.5,40000),VP=M4.mul(new Float32Array(16),PR,VW);
+ window.v3dVP=VP; // the simulator draws the planned route over this view
  // sky
  const f=[ctr[0]-eye[0],ctr[1]-eye[1],ctr[2]-eye[2]],fl=Math.hypot(...f);f.forEach((v,i)=>f[i]=v/fl);
  let r=[f[2]*up[1]-f[1]*up[2],f[0]*up[2]-f[2]*up[0],f[1]*up[0]-f[0]*up[1]];const rl=Math.hypot(...r)||1;r=r.map(v=>v/rl);
@@ -2056,9 +2094,9 @@ function connectStream(){
  if(es&&es.close)es.close();
  es=new EventSource('/stream');hubSeen=Date.now();
  es.onopen=()=>{hubUp=true;hubSeen=Date.now()};es.onerror=()=>hubUp=false;
- es.onmessage=e=>{hubSeen=Date.now();feed(Uint8Array.from(atob(e.data),ch=>ch.charCodeAt(0)))};
+ es.onmessage=e=>{hubSeen=Date.now();if(window.planSim)window.planSim.stop('The aircraft is sending telemetry, so the simulation stopped');feed(Uint8Array.from(atob(e.data),ch=>ch.charCodeAt(0)))};
  es.addEventListener('ping',()=>{hubSeen=Date.now()});
- es.addEventListener('demo',e=>{try{const o=JSON.parse(e.data);setDemo(!!o.running,o.place)}catch(x){}});
+ es.addEventListener('demo',e=>{try{const o=JSON.parse(e.data);if(o.running&&window.planSim)window.planSim.stop('Demo mode started');setDemo(!!o.running,o.place)}catch(x){}});
  es.addEventListener('plans',()=>window.dispatchEvent(new Event('hubplans')));
  es.addEventListener('settings',e=>{try{const o=JSON.parse(e.data);cfg.units=o.units;cfg.hidden=o.hidden;applyCfg();try{localStorage.setItem('cfg',JSON.stringify(cfg))}catch(x){}}catch(x){}});
 }
