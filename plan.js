@@ -151,7 +151,14 @@ function wantImagery(now) {
     const done = () => { TEX.busy--; for (const t of TEX.layers) if (t.need.some((q) => q[2] === k)) t.dirty = true; };
     e.img.crossOrigin = 'anonymous'; // the cloud site sends tile requests on to their publishers; the 3D view may only use them this way
     e.img.onload = () => { e.s = 'ok'; done(); };
-    e.img.onerror = () => { e.s = 'fail'; e.at = performance.now(); done(); };
+    // not to be had as asked (no internet, not saved at this level): make it from what is saved
+    e.img.onerror = () => {
+      const [l, z, x, y] = k.split('/');
+      savedTile(l, +z, +x, +y).then((r) => {
+        if (r) { e.img = r.img; e.s = 'ok'; if (r.other) sayOther(r.other); } else { e.s = 'fail'; e.at = performance.now(); }
+        done();
+      });
+    };
     e.img.src = '/tiles/' + k;
   }
   if (TEX.imgs.size > 900) for (const k of [...TEX.imgs.keys()]) if (!want.has(k) && TEX.imgs.get(k).s !== 'load') TEX.imgs.delete(k);
@@ -682,7 +689,7 @@ function mapRefresh() {
     pmLayer = opt.img;
     if (pmTiles) { pm.removeLayer(pmTiles); pm.removeLayer(pmUnder); }
     // shows through, blurred, while the sharp tiles for a new zoom are still on their way
-    pmUnder = L.tileLayer('/tiles/' + (opt.img === 'sat' ? 'sat' : 'street') + '/{z}/{x}/{y}', { maxZoom: 19, maxNativeZoom: 8, keepBuffer: 4, zIndex: 0 }).addTo(pm);
+    pmUnder = softTiles(L.tileLayer('/tiles/' + (opt.img === 'sat' ? 'sat' : 'street') + '/{z}/{x}/{y}', { maxZoom: 19, maxNativeZoom: 8, keepBuffer: 4, zIndex: 0 })).addTo(pm);
     pmTiles = L.tileLayer('/tiles/' + (opt.img === 'sat' ? 'sat' : 'street') + '/{z}/{x}/{y}', { maxZoom: 19, zIndex: 1, keepBuffer: 4, attribution: opt.img === 'sat' ? 'Tiles © Esri' : '© OpenStreetMap' });
     softTiles(pmTiles).addTo(pm);
     $('planmap').classList.toggle('street', opt.img !== 'sat');

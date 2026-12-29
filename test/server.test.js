@@ -209,6 +209,15 @@ test('bulk download: runs, reports progress, refuses a second job, then shows up
   assert.deepEqual(await getJSON('/cache/coverage?layer=street&z0=1&z1=1&cz=1&x=1&y=0&n=2'), { error: 'Bad request' });
 });
 
+test('a tile asked for from disk only is never fetched, and the saved levels are listed', async () => {
+  const before = Object.keys(hits).length;
+  assert.equal((await get('/tiles/street/7/3/3?saved=1')).status, 404);
+  assert.equal(Object.keys(hits).length, before);
+  assert.equal((await get('/tiles/street/1/0/0?saved=1')).status, 200);
+  const z = await getJSON('/cache/zooms');
+  assert.ok(z.street.includes(1) && !z.street.includes(7));
+});
+
 test('POST /cache/clear with an area removes just that area at those zooms', async () => {
   // zoom 1 has all four tiles saved; the western hemisphere is x=0 -> two of them
   const r = await getJSON('/precache/clear?layer=street&w=-180&e=-1&s=-85&n=85&z0=1&z1=1', { method: 'POST' }).catch(() => null);

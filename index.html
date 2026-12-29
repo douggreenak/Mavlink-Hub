@@ -486,13 +486,41 @@ function homeDist(){
  const a=Home?Home.lat:P[0][0],o=Home?Home.lon:P[0][1],[la,lo]=P[P.length-1];
  return Math.hypot((lo-o)*111320*Math.cos(a*Math.PI/180),(la-a)*111320)
 }
-// Zoomed in past what is saved (no internet out in the field): show the nearest coarser tile, enlarged, instead of a hole.
+// No internet in the field: a map tile that is not saved is made from the ones that are. In order of preference: a coarser
+// tile of the same map enlarged, finer tiles of it shrunk together, then the same from the other map (street or satellite),
+// and only then something very coarse. The hub is asked with ?saved=1, so none of this waits for the internet.
+let savedList=null,savedAt=0;
+function savedZooms(){
+ if(window.CLOUD)return Promise.resolve(null);
+ if(!savedList||performance.now()-savedAt>10000){savedAt=performance.now();savedList=fetch('/cache/zooms').then(r=>r.ok?r.json():null).catch(()=>null)}
+ return savedList;
+}
+const savedImage=(layer,z,x,y)=>new Promise(done=>{const im=new Image();im.crossOrigin='anonymous';im.onload=()=>done(im);im.onerror=()=>done(null);im.src=`/tiles/${layer}/${z}/${x}/${y}`+(window.CLOUD?'':'?saved=1')});
+async function savedTile(layer,z,x,y){
+ const have=await savedZooms(),other=layer==='sat'?'street':'sat';
+ const canvas=()=>{const c=document.createElement('canvas');c.width=c.height=256;return c};
+ const coarser=async(l,d0,d1)=>{for(let d=d0;d<=d1&&d<=z;d++){if(have&&!have[l].includes(z-d))continue;
+   const im=await savedImage(l,z-d,x>>d,y>>d);if(!im)continue;
+   const c=canvas(),s=256/2**d;c.getContext('2d').drawImage(im,(x%2**d)*s,(y%2**d)*s,s,s,0,0,256,256);return c}
+  return null};
+ const finer=async l=>{if(!have)return null;for(let d=1;d<=3;d++){if(!have[l].includes(z+d))continue;
+   const n=2**d,got=await Promise.all(Array.from({length:n*n},(_,k)=>savedImage(l,z+d,x*n+k%n,y*n+Math.floor(k/n))));
+   if(!got.some(Boolean))continue;
+   const c=canvas(),g=c.getContext('2d'),s=256/n;got.forEach((im,k)=>{if(im)g.drawImage(im,(k%n)*s,Math.floor(k/n)*s,s,s)});return c}
+  return null};
+ let c=await coarser(layer,1,3)||await finer(layer);
+ if(c)return{img:c,other:null};
+ if(have&&(c=await coarser(other,0,3)||await finer(other)))return{img:c,other};
+ if(c=await coarser(layer,4,8))return{img:c,other:null};
+ return have&&(c=await coarser(other,4,8))?{img:c,other}:null;
+}
+// Said once, so a street map standing in for satellite pictures (or the other way round) is not a puzzle.
+let toldOther=false;
+function sayOther(other){if(toldOther)return;toldOther=true;say(other==='street'?'Satellite pictures are not saved here, so the saved street map is shown. Save Satellite in the Offline tab for pictures.':'The street map is not saved here, so saved satellite pictures are shown.',9000)}
 function softTiles(layer){
- return layer.on('tileerror',e=>{const{x,y,z}=e.coords,n=2**z,col=((x%n)+n)%n;
-  const up=d=>{if(d>7||z-d<0)return;const im=new Image();im.crossOrigin='anonymous';im.onerror=()=>up(d+1);
-   im.onload=()=>{if(!e.tile.isConnected)return;const c=document.createElement('canvas'),s=256/2**d;c.width=c.height=256;c.getContext('2d').drawImage(im,(col%2**d)*s,(y%2**d)*s,s,s,0,0,256,256);try{e.tile.src=c.toDataURL()}catch(x){}};
-   im.src=L.Util.template(layer._url,{x:col>>d,y:y>>d,z:z-d})};
-  if(y>=0&&y<n)up(1)});
+ return layer.on('tileerror',e=>{const{x,y,z}=e.coords,n=2**z,name=/\/tiles\/(street|sat)\//.exec(layer._url)?.[1];
+  if(!name||y<0||y>=n)return;
+  savedTile(name,z,((x%n)+n)%n,y).then(r=>{if(!r||!e.tile.isConnected)return;try{e.tile.src=r.img.toDataURL();if(r.other)sayOther(r.other)}catch(x){}})});
 }
 let snT;function say(t,ms){const s=$('snack');s.textContent=t;s.style.display='block';clearTimeout(snT);snT=setTimeout(()=>s.style.display='none',ms||6000)}
 

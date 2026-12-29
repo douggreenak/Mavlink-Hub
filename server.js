@@ -201,7 +201,7 @@ function download(url, hops = 0) {
     req.on('error', reject);
   });
 }
-let warned = 0;
+let warned = 0, offlineAt = 0; // when the internet last failed to answer at all
 const fetching = new Map();   // one download per tile, however many screens ask for it at once
 async function ensure(file, url) {
   if (fs.existsSync(file)) return;
@@ -210,7 +210,7 @@ async function ensure(file, url) {
     p = (async () => {
       let buf;
       try { buf = await download(url); if (!buf.length) throw new Error('empty reply'); }
-      catch (e) { if (warned++ < 3) console.log('Map tile download failed (is this computer online?):', e.message); throw e; }
+      catch (e) { if (!/^HTTP /.test(e.message)) offlineAt = Date.now(); if (warned++ < 3) console.log('Map tile download failed (is this computer online?):', e.message); throw e; }
       fs.mkdirSync(path.dirname(file), { recursive: true });
       writeAtomic(file, buf);
     })();
@@ -225,11 +225,14 @@ function sendFile(res, file, headers) {
   stream.once('open', () => { res.writeHead(200, headers); pipeline(stream, res, () => {}); });
   stream.once('error', () => { if (!res.headersSent) res.writeHead(404); res.end(); });
 }
-async function serveTile(l, z, x, y, res) {
+async function serveTile(l, z, x, y, res, savedOnly) {
   try {
     const n = 2 ** +z;
     if (+x >= n || +y >= n) throw new Error('no such tile');
     const f = tileFile(l, z, x, y);
+    // Only what is on disk, when that is all that was asked for, or while there is no internet: waiting on each missing
+    // tile in turn would hold up the saved ones behind it.
+    if ((savedOnly || Date.now() - offlineAt < 15000) && !fs.existsSync(f)) return res.writeHead(404).end();
     await ensure(f, tileUrl(l, z, x, y));
     sendFile(res, f, { 'Content-Type': TILES[l].type, 'Cache-Control': 'public, max-age=86400' });
   } catch (e) { res.writeHead(404).end(); }
@@ -418,7 +421,7 @@ function route(req, res) {
       () => res.writeHead(buildings.enabled ? 503 : 404).end());
   } else if ((m = url.match(/^\/tiles\/(street|sat|terrain)\/(\d+)\/(\d+)\/(\d+)$/))) {
     if (+m[2] > TILE_MAX_ZOOM) return res.writeHead(404).end();
-    serveTile(m[1], m[2], m[3], m[4], res);
+    serveTile(m[1], m[2], m[3], m[4], res, new URLSearchParams(qs).has('saved'));
   } else if ((m = url.match(/^\/vendor\/(leaflet\.js|leaflet\.css|qrcode\.js|images\/[\w.-]+)$/))) {
     const f = path.join(__dirname, 'vendor', m[1]);
     const types = { js: 'text/javascript', css: 'text/css', png: 'image/png', svg: 'image/svg+xml' };
@@ -496,6 +499,8 @@ function route(req, res) {
     const l = new URLSearchParams(qs).get('layer');
     if (!isLayer(l)) return json(res, { error: 'Bad layer' });
     summary(l).then((s) => json(res, s), () => json(res, { error: 'Could not read the saved tiles' }));
+  } else if (url === '/cache/zooms') { // which levels of each map have anything saved, without counting it all
+    Promise.all(['street', 'sat'].map((l) => lsa(path.join(CACHE, 'tiles', l)).then((names) => names.filter(isTile).map(Number)))).then(([street, sat]) => json(res, { street, sat }));
   } else if (url === '/cache/coverage') {
     const q = new URLSearchParams(qs), l = q.get('layer'), [z0, z1, cz, x, y, n] = ['z0', 'z1', 'cz', 'x', 'y', 'n'].map((k) => Number(q.get(k) ?? NaN));
     if (!isLayer(l) || ![z0, z1, cz, x, y, n].every((v) => Number.isInteger(v) && v >= 0) || z0 > z1 || z1 > TILE_MAX_ZOOM || cz > TILE_MAX_ZOOM
