@@ -398,7 +398,7 @@ body.simming #v3dWrap{height:calc(100vh - 260px)}
 <div id="planhelp" class="dlg"><div class="card"><h2>Keyboard shortcuts</h2><div id="planhelpbody"></div><button class="chip" id="planhelpx" style="cursor:pointer">Close</button></div></div>
 <div id="maps" class="view">
  <div class="mrow"><button class="chip on" data-ml="street">Street</button><button class="chip" data-ml="sat">Satellite</button><button class="chip" data-ml="terrain">Terrain (3D)</button>
-  <label class="chip"><input type="checkbox" id="omcov" checked> Show saved areas</label><span id="omzs" class="mute small"></span></div>
+  <label class="chip"><input type="checkbox" id="omcov" checked> Show what is downloaded</label><span id="omzs" class="mute small"></span></div>
  <div id="omwrap"><div id="om"></div><div id="omframe"><span>Area to save</span></div></div>
  <div class="card"><h2>Save this area for offline use</h2>
   <ol class="steps">
@@ -1627,7 +1627,7 @@ function applyTheme(){
 $('theme').onclick=()=>{pref={auto:'light',light:'dark',dark:'auto'}[pref];try{localStorage.setItem('theme',pref)}catch(e){}applyTheme()};
 matchMedia('(prefers-color-scheme:dark)').addEventListener('change',applyTheme);
 // ---- Offline maps manager: frame an area on the map, pick a level of detail in plain words, download ----
-let om,omT,omCov,omLayer='street',omSum={},omTimer,omPoll,omTok=0,covTok=0,job_running=false,omNote='';
+let om,omT,omCov,omLayer='street',omSum={},omTimer,omPoll,omTok=0,job_running=false,omNote='';
 const PRESETS=[['8-12','Overview','Towns, highways, lakes'],['12-15','Standard','Streets, fields, runways'],['14-17','Detailed','Buildings, trees, paths']];
 const zname=z=>z<=9?'region':z<=12?'towns':z<=14?'neighbourhoods':z<=16?'streets':'buildings';
 const fmtMB=b=>b<52429?'under 0.1 MB':b<10485760?(b/1048576).toFixed(1)+' MB':Math.round(b/1048576)+' MB';
@@ -1652,9 +1652,9 @@ function omInit(){
  if(om)return;
  if(!window.L){$('omwrap').innerHTML='<p style="padding:20px">The map library did not load, so the offline map manager is unavailable.</p>';return}
  om=L.map('om').setView(P.length?P[P.length-1]:[64.8378,-147.7164],13);
- omSetLayer();omCov=L.layerGroup().addTo(om);
- om.on('moveend',()=>{omNote='';omPlan()});om.on('zoomend',drawCov);
- omPlan();
+ omSetLayer();
+ om.on('moveend',()=>{omNote='';omPlan()});
+ drawCov();omPlan();
 }
 // Ask the hub how big each option would be for the framed area, and show it on the option itself.
 function omPlan(){
@@ -1691,19 +1691,33 @@ async function omRefresh(){
   '<p class="mute" style="margin:0">Nothing saved for this layer yet. Tiles you look at on the Map tab (and terrain the 3D Vision tab loads) are kept automatically; use the download above to save a whole area before a trip.</p>';
  $('omclear').style.display=zs.length?'':'none';
  $('omdir').textContent='Stored on the hub computer in '+sm.dir+' — they stay there across restarts and reboots.';
- drawCov();omPlan();
+ drawCov(true);omPlan();
 }
-// Green overlay of saved tiles, at whichever saved zoom is closest to the map's current zoom.
-async function drawCov(){
- if(!om)return;const tok=++covTok;omCov.clearLayers();$('omzs').textContent='';
- const zs=Object.keys(omSum[omLayer]?.zooms||{}).map(Number);
- if(!$('omcov').checked||!zs.length)return;
- const mz=om.getZoom(),z=zs.reduce((a,b)=>Math.abs(b-mz)<Math.abs(a-mz)?b:a);
- const r=await fetch(`/cache/coverage?layer=${omLayer}&z=${z}`).then(r=>r.json()).catch(()=>null);
- if(!r||r.error||tok!==covTok)return;
- const n=2**z,lon=x=>x/n*360-180,lat=y=>Math.atan(Math.sinh(Math.PI*(1-2*y/n)))*180/Math.PI,rend=L.canvas();
- for(const[x,y]of r.tiles.slice(0,6000))L.rectangle([[lat(y+1),lon(x)],[lat(y),lon(x+1)]],{renderer:rend,stroke:false,fillColor:'#2DA86B',fillOpacity:.45,interactive:false}).addTo(omCov);
- $('omzs').textContent=`Green = saved at zoom ${z} (${zname(z)})`+(r.tiles.length>6000?', first 6000 tiles':'');
+// What is saved, painted over the map: green where every tile of the chosen level of detail is on the hub, red where any
+// is missing. The squares follow the map's own tile grid, so they sit exactly where the tiles do.
+let OmCover; // made when first needed: the map library loads after this script
+const omCoverType=()=>OmCover||(OmCover=L.GridLayer.extend({
+ createTile(c,done){
+  const tile=document.createElement('canvas');tile.width=tile.height=256;
+  const{layer,z0,z1}=this.options,cz=Math.max(c.z,Math.min(z1,c.z+4,19)),n=2**Math.min(4,cz-c.z),world=2**c.z,x=((c.x%world)+world)%world;
+  if(c.y<0||c.y>=world){setTimeout(()=>done(null,tile));return tile}
+  fetch(`/cache/coverage?layer=${layer}&z0=${z0}&z1=${z1}&cz=${c.z+Math.log2(n)}&x=${x*n}&y=${c.y*n}&n=${n}`).then(r=>r.json()).then(r=>{
+   if(r.saved){const g=tile.getContext('2d'),s=256/n;
+    for(let k=0;k<n*n;k++){g.fillStyle=r.saved[k]==='1'?'rgba(24,160,80,.45)':'rgba(217,48,37,.33)';g.fillRect(k%n*s,Math.floor(k/n)*s,s,s)}}
+   done(null,tile)}).catch(e=>done(e,tile));
+  return tile;
+ }}));
+let omCovKey='';
+function drawCov(fresh){
+ if(!om)return;
+ const[z0,z1]=omRange(),on=$('omcov').checked,key=on?[omLayer,z0,z1].join():'';
+ const pick=document.querySelector('[name=omd]:checked'),name=omLayer==='terrain'?'terrain':pick?pick.closest('.opt').querySelector('b').textContent+' detail':`zoom ${z0} to ${z1}`;
+ $('omzs').innerHTML=on?`<b style="color:#18a050">■</b> downloaded · <b style="color:#d93025">■</b> not downloaded (${name}, zoom ${z0} to ${z1})`:'';
+ if(key===omCovKey&&fresh!==true)return;
+ omCovKey=key;
+ if(omCov)om.removeLayer(omCov);
+ if(!om.getPane('saved'))om.createPane('saved').style.zIndex=250; // its own layer, so dark mode does not recolour it
+ omCov=on?new(omCoverType())({layer:omLayer,z0,z1,pane:'saved',maxZoom:19,updateWhenZooming:false}).addTo(om):null;
 }
 $('omgo').onclick=async()=>{
  const[z0,z1]=omRange();
@@ -1736,10 +1750,10 @@ $('omclear').onclick=async()=>{
  omNote=r.error||'Saved tiles deleted.';$('omst').textContent=omNote;omRefresh();
 };
 for(const b of document.querySelectorAll('[data-ml]'))b.onclick=()=>{omLayer=b.dataset.ml;for(const x of document.querySelectorAll('[data-ml]'))x.classList.toggle('on',x===b);if(om){omSetLayer();omRefresh()}};
-$('omopts').addEventListener('change',()=>{omSync();omPlan()});
+$('omopts').addEventListener('change',()=>{omSync();drawCov();omPlan()});
 $('omz0').onchange=$('omz1').onchange=e=>{for(const r of document.querySelectorAll('[name=omd]'))r.checked=false;
- if(+$('omz0').value>+$('omz1').value)(e.target===$('omz0')?$('omz1'):$('omz0')).value=e.target.value;omSync();omPlan()};
-$('omcov').onchange=drawCov;
+ if(+$('omz0').value>+$('omz1').value)(e.target===$('omz0')?$('omz1'):$('omz0')).value=e.target.value;omSync();drawCov();omPlan()};
+$('omcov').onchange=()=>drawCov();
 $('omextra').onchange=omPlan;
 $('nav').addEventListener('click',e=>{if(e.target.dataset.v==='maps'){backupInfo();if(!job_running)fetch('/precache/status').then(r=>r.json()).then(j=>{if(j.running&&!job_running)omWatch()}).catch(()=>{});omInit();setTimeout(()=>{if(om){om.invalidateSize();omRefresh()}},80)}});
 // ---- Backup and restore of everything the hub has saved ----

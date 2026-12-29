@@ -341,7 +341,7 @@ bulk-download from (your own, or a paid provider) and then lift the limit.
   15 km, with sharper imagery near the aircraft. A spinner shows while the terrain loads.
 - **Offline**: frame an area on the map, pick Overview, Standard or Detailed (each shows its size before you commit), and
   download it. The download also saves the **terrain** (for the 3D view) and the **airspace** for the same area, so all
-  three work with no internet; untick the box under the options to skip them. Saved areas show in green. To free space,
+  three work with no internet; untick the box under the options to skip them. The map is painted green where the chosen level of detail is fully downloaded and red where anything is missing. To free space,
   delete the tiles inside the frame at the chosen detail, or everything saved for a layer. (Satellite imagery in 3D Vision
   needs the Standard or Detailed level saved; the Overview level is too coarse for it.)
 - **All data**: every decoded MAVLink message and field, with rates.

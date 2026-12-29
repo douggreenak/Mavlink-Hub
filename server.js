@@ -284,10 +284,30 @@ async function summary(l) {
   }
   return { layer: l, zooms, avg: tiles ? Math.round(bytes / tiles) : 0, dir: CACHE };
 }
-async function coverage(l, z) {
-  const out = [], base = path.join(CACHE, 'tiles', l, String(z));
-  for (const x of await lsa(base)) for (const y of await lsa(path.join(base, x))) { if (isTile(y)) out.push([+x, +y]); if (out.length >= 20000) return out; }
-  return out;
+// Which squares of a block are saved for every zoom from z0 to z1. The block is n by n squares of zoom level cz, its
+// corner at (x0, y0). Returns n*n characters, row by row: '1' only where no tile is missing.
+async function savedSquares(l, z0, z1, cz, x0, y0, n) {
+  const ok = new Uint8Array(n * n).fill(1);
+  for (let z = z0; z <= z1; z++) {
+    const zdir = path.join(CACHE, 'tiles', l, String(z));
+    if (z <= cz) { // one tile covers the whole of a square, and maybe its neighbours
+      const s = cz - z, columns = new Map();
+      for (let i = 0; i < n; i++) {
+        const x = (x0 + i) >> s;
+        if (!columns.has(x)) columns.set(x, new Set(await lsa(path.join(zdir, String(x)))));
+        for (let j = 0; j < n; j++) if (!columns.get(x).has(String((y0 + j) >> s))) ok[j * n + i] = 0;
+      }
+    } else { // many tiles to a square: count them, looking only at the folders that are there
+      const s = z - cz, have = new Int32Array(n * n);
+      for (const name of await lsa(zdir)) {
+        const i = (+name >> s) - x0;
+        if (!isTile(name) || i < 0 || i >= n) continue;
+        for (const y of await lsa(path.join(zdir, name))) { const j = (+y >> s) - y0; if (isTile(y) && j >= 0 && j < n) have[j * n + i]++; }
+      }
+      for (let k = 0; k < n * n; k++) if (have[k] < 4 ** s) ok[k] = 0;
+    }
+  }
+  return ok.join('');
 }
 
 // Delete the saved tiles inside a set of ranges (the same shape parsePlan produces), walking only
@@ -477,9 +497,10 @@ function route(req, res) {
     if (!isLayer(l)) return json(res, { error: 'Bad layer' });
     summary(l).then((s) => json(res, s), () => json(res, { error: 'Could not read the saved tiles' }));
   } else if (url === '/cache/coverage') {
-    const q = new URLSearchParams(qs), l = q.get('layer'), z = Math.floor(+q.get('z'));
-    if (!isLayer(l) || !(z >= 0 && z <= TILE_MAX_ZOOM)) return json(res, { error: 'Bad request' });
-    coverage(l, z).then((tiles) => json(res, { z, tiles }), () => json(res, { error: 'Could not read the saved tiles' }));
+    const q = new URLSearchParams(qs), l = q.get('layer'), [z0, z1, cz, x, y, n] = ['z0', 'z1', 'cz', 'x', 'y', 'n'].map((k) => Number(q.get(k) ?? NaN));
+    if (!isLayer(l) || ![z0, z1, cz, x, y, n].every((v) => Number.isInteger(v) && v >= 0) || z0 > z1 || z1 > TILE_MAX_ZOOM || cz > TILE_MAX_ZOOM
+      || n < 1 || n > 16 || x + n > 2 ** cz || y + n > 2 ** cz) return json(res, { error: 'Bad request' });
+    savedSquares(l, z0, z1, cz, x, y, n).then((saved) => json(res, { saved }), () => json(res, { error: 'Could not read the saved tiles' }));
   } else if (url === '/cache/clear' && req.method === 'POST') {
     // With only ?layer= this removes the whole layer; with the same w/s/e/n/z0/z1 as a download
     // plan it removes just that area at those zooms.

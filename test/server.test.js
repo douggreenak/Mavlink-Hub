@@ -174,6 +174,9 @@ test('/precache refuses plans over the limit', async () => {
   assert.match(r.error, /85 tiles; the limit is 40/);
 });
 
+// the squares of one zoom level, as 'x/y' for each that is saved
+const saved = async (z) => { const n = 2 ** z, r = await getJSON(`/cache/coverage?layer=street&z0=${z}&z1=${z}&cz=${z}&x=0&y=0&n=${n}`); return [...r.saved].flatMap((c, k) => (c === '1' ? [`${k % n}/${Math.floor(k / n)}`] : [])).sort(); };
+
 test('bulk download: runs, reports progress, refuses a second job, then shows up in summary and coverage', async () => {
   const start = await getJSON('/precache?layer=street&w=-180&e=180&s=-85&n=85&z0=1&z1=1', { method: 'POST' });
   assert.deepEqual(start, { total: 4 });
@@ -195,10 +198,15 @@ test('bulk download: runs, reports progress, refuses a second job, then shows up
   assert.equal(sum.dir, path.join(process.env.DATA_DIR, 'cache'));
   assert.deepEqual(await getJSON('/cache/summary?layer=moon'), { error: 'Bad layer' });
 
-  const cov = await getJSON('/cache/coverage?layer=street&z=1');
-  assert.equal(cov.z, 1);
-  assert.deepEqual(cov.tiles.map((t) => t.join('/')).sort(), ['0/0', '0/1', '1/0', '1/1']);
-  assert.deepEqual(await getJSON('/cache/coverage?layer=street&z=25'), { error: 'Bad request' });
+  assert.deepEqual(await saved(1), ['0/0', '0/1', '1/0', '1/1']);
+  // the whole world at zoom 0 is green only with all four zoom 1 tiles; zoom 0 itself was never saved
+  assert.deepEqual(await getJSON('/cache/coverage?layer=street&z0=1&z1=1&cz=0&x=0&y=0&n=1'), { saved: '1' });
+  assert.deepEqual(await getJSON('/cache/coverage?layer=street&z0=0&z1=1&cz=0&x=0&y=0&n=1'), { saved: '0' });
+  // a finer square under a saved tile is covered by it, but not for the level of detail below
+  assert.deepEqual(await getJSON('/cache/coverage?layer=street&z0=1&z1=1&cz=3&x=0&y=0&n=2'), { saved: '1111' });
+  assert.deepEqual(await getJSON('/cache/coverage?layer=street&z0=1&z1=2&cz=2&x=0&y=0&n=1'), { saved: '0' });
+  assert.deepEqual(await getJSON('/cache/coverage?layer=street&z0=1&z1=25&cz=1&x=0&y=0&n=1'), { error: 'Bad request' });
+  assert.deepEqual(await getJSON('/cache/coverage?layer=street&z0=1&z1=1&cz=1&x=1&y=0&n=2'), { error: 'Bad request' });
 });
 
 test('POST /cache/clear with an area removes just that area at those zooms', async () => {
@@ -207,8 +215,8 @@ test('POST /cache/clear with an area removes just that area at those zooms', asy
   assert.equal(r, null, 'wrong path is not a clear endpoint');
   const del = await getJSON('/cache/clear?layer=street&w=-180&e=-1&s=-85&n=85&z0=1&z1=1', { method: 'POST' });
   assert.deepEqual(del, { ok: true, deleted: 2 });
-  const cov = await getJSON('/cache/coverage?layer=street&z=1');
-  assert.deepEqual(cov.tiles.map((t) => t.join('/')).sort(), ['1/0', '1/1']);
+  assert.deepEqual(await saved(1), ['1/0', '1/1']);
+  assert.deepEqual(await getJSON('/cache/coverage?layer=street&z0=1&z1=1&cz=0&x=0&y=0&n=1'), { saved: '0' }, 'half saved is not green');
   assert.deepEqual(await getJSON('/precache/plan?layer=street&w=-180&e=180&s=-85&n=85&z0=1&z1=1'), { total: 4, missing: 2, limit: 40 });
   assert.deepEqual(await getJSON('/cache/clear?layer=street&w=0&e=1&s=0&n=1&z0=9&z1=1', { method: 'POST' }), { error: 'Bad request' });
   // put them back for the tests that follow
@@ -251,7 +259,7 @@ test('bulk download counts failures and can be cancelled', async () => {
   assert.equal(st.cancel, true);
   assert.ok(st.done >= 1 && st.done < 16, `stopped early (done=${st.done})`);
   // Everything that finished before the cancel stays on disk, and a new plan only asks for the rest.
-  const onDisk = (await getJSON('/cache/coverage?layer=street&z=2')).tiles.length;
+  const onDisk = (await saved(2)).length;
   assert.equal(onDisk, st.done - st.failed, 'finished tiles were kept');
   const again = await getJSON('/precache/plan?layer=street&w=-180&e=180&s=-85&n=85&z0=2&z1=2');
   assert.deepEqual(again, { total: 16, missing: 16 - onDisk, limit: 40 });
