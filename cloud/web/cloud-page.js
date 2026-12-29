@@ -7,10 +7,14 @@
 
   const real = window.fetch.bind(window);
   let airspace = null;
-  const service = () => airspace || (airspace = real('/airspace.js').then((r) => r.text()).then((code) => {
+  const service = () => airspace || (airspace = new Promise((ready, failed) => {
+    const s = document.createElement('script'); s.src = '/airspace-lib.js';
+    s.onload = ready; s.onerror = () => { airspace = null; failed(new Error('could not load the airspace check')); };
+    document.head.appendChild(s);
+  }).then(() => {
     const module = { exports: {} }, noDisk = () => { throw new Error('no disk here'); };
     const need = (name) => (name === 'path' ? { join: (...p) => p.join('/'), dirname: (p) => p } : { readFileSync: noDisk, readdirSync: noDisk, mkdirSync: noDisk, writeFileSync: noDisk, renameSync: noDisk });
-    new Function('require', 'module', code)(need, module);
+    window.hubAirspace(need, module);
     return module.exports.createAirspace({ dir: '', tfrBase: '/tfr', fetchJSON: (u) => real(u, { referrerPolicy: 'no-referrer' }).then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }) });
   }));
   const reply = (body) => new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
@@ -39,7 +43,7 @@
     box.id = 'pwbox';
     box.innerHTML = '<form><h2>Change password</h2>' +
       '<label>Current password<input type="password" name="current" autocomplete="current-password" required></label>' +
-      '<label>New password (10 or more characters)<input type="password" name="next" autocomplete="new-password" minlength="10" maxlength="72" required></label>' +
+      '<label>New password (6 or more characters)<input type="password" name="next" autocomplete="new-password" minlength="6" maxlength="72" required></label>' +
       '<label>New password again<input type="password" name="again" autocomplete="new-password" required></label>' +
       '<p role="alert"></p><div><button class="chip on">Save</button> <button type="button" class="chip">Cancel</button></div></form>';
     document.querySelector('header').append(open, out);

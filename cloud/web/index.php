@@ -2,6 +2,7 @@
 // MAVLink Hub cloud: flight plans made in a browser anywhere, for hubs to download. One owner, one password.
 // Every request that is not a plain file comes here (.htaccess, or `php -S host:port index.php` when trying it locally).
 declare(strict_types=1);
+ini_set('display_errors', '0'); header_remove('X-Powered-By');
 $private = getenv('MAVLINK_PRIVATE') ?: __DIR__ . '/../mavlink-private';
 $config = require $private . '/config.php';           // ['password_hash' => ..., 'hub_key_hash' => ...]
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/';
@@ -69,6 +70,23 @@ function save_plan(array $o): never {
 // ---- who is asking ----
 $https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
 header('X-Content-Type-Options: nosniff'); header('X-Frame-Options: DENY'); header('Referrer-Policy: strict-origin-when-cross-origin');
+header('Cross-Origin-Opener-Policy: same-origin'); header('Permissions-Policy: camera=(), microphone=(), payment=(), usb=(), geolocation=(self)');
+if ($https) header('Strict-Transport-Security: max-age=31536000');
+// What a page may load: this site, the public map and terrain publishers, and the FAA. Inline scripts only if listed by hash.
+function policy(string $html = ''): void {
+  preg_match_all('#<script>(.*?)</script>#s', $html, $inline);
+  $hashes = implode('', array_map(fn($s) => " 'sha256-" . base64_encode(hash('sha256', $s, true)) . "'", $inline[1]));
+  $tiles = 'https://tile.openstreetmap.org https://server.arcgisonline.com https://s3.amazonaws.com';
+  header("Content-Security-Policy: default-src 'self'; script-src 'self'$hashes; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: $tiles; "
+    . "connect-src 'self' data: blob: $tiles https://services6.arcgis.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+}
+policy();
+// airspace.js is a Node module; wrapped in a function so the page can use it without building code from text
+if ($path === '/airspace-lib.js') {
+  header('Content-Type: text/javascript; charset=utf-8'); header('Cache-Control: no-cache');
+  echo "window.hubAirspace = function (require, module) {\n" . file_get_contents(__DIR__ . '/airspace.js') . "\n};\n";
+  exit;
+}
 
 // A hub: it may only read, and shows its key in a header of its own.
 if (str_starts_with($path, '/hub/')) {
@@ -93,31 +111,52 @@ ini_set('session.use_strict_mode', '1'); ini_set('session.gc_maxlifetime', '2592
 if (!is_dir("$private/sessions")) mkdir("$private/sessions", 0700, true);
 session_save_path("$private/sessions");
 session_set_cookie_params(['lifetime' => 2592000, 'path' => '/', 'secure' => $https, 'httponly' => true, 'samesite' => 'Strict']);
-session_name('mavcloud'); session_start();
+session_name($https ? '__Host-mavcloud' : 'mavcloud');
+if (isset($_COOKIE[session_name()])) session_start();
 // The password set in the browser, if it has been changed, else the one from setup. A sign-in is tied to the password it
 // was made with, so changing it signs every other browser out.
 $changed = is_file("$private/password.json") ? json_decode((string) file_get_contents("$private/password.json"), true) : null;
 $hash = is_string($changed['hash'] ?? null) ? $changed['hash'] : $config['password_hash'];
 $signedIn = hash_equals(hash('sha256', $hash), (string) ($_SESSION['in'] ?? ''));
 
-// Ten wrong passwords in fifteen minutes from one address, then wait.
-function too_many(bool $record = false): bool {
-  global $private;
-  $f = "$private/tries.json"; $now = time();
-  $all = is_file($f) ? (json_decode((string) file_get_contents($f), true) ?: []) : [];
-  foreach ($all as $k => $times) { $all[$k] = array_values(array_filter($times, fn($t) => $t > $now - 900)); if (!$all[$k]) unset($all[$k]); }
-  $who = hash('sha256', (string) ($_SERVER['REMOTE_ADDR'] ?? ''));
-  if ($record) { $all[$who][] = $now; file_put_contents($f, json_encode($all), LOCK_EX); }
-  return count($all[$who] ?? []) >= 10;
+// A browser that has signed in before carries a mark tied to the current password.
+function mark(string $hash): string { return hash_hmac('sha256', 'this browser has signed in', $hash); }
+function remember_browser(string $hash): void {
+  global $https;
+  setcookie($https ? '__Host-mavknown' : 'mavknown', mark($hash), ['expires' => time() + 31536000, 'path' => '/', 'secure' => $https, 'httponly' => true, 'samesite' => 'Strict']);
 }
+// Guessing limits, which is what lets a short password be safe enough: ten wrong tries in fifteen minutes from one address,
+// and fifty an hour from all the browsers that have never signed in, together. (The second cannot lock the owner out of a
+// browser they use.) Counted before the password is looked at, under a lock, so many guesses at once cannot slip through.
+function tries(string $do, bool $known = false): bool {
+  global $private;
+  $h = fopen("$private/tries.json", 'c+'); if (!$h || !flock($h, LOCK_EX)) return false;
+  $all = json_decode((string) stream_get_contents($h), true) ?: []; $now = time();
+  foreach ($all as $k => $times) { $all[$k] = array_values(array_filter($times, fn($t) => $t > $now - ($k === '*' ? 3600 : 900))); if (!$all[$k]) unset($all[$k]); }
+  $who = hash('sha256', (string) ($_SERVER['REMOTE_ADDR'] ?? ''));
+  $ok = true;
+  if ($do === 'attempt') {
+    $ok = count($all[$who] ?? []) < 10 && ($known || count($all['*'] ?? []) < 50);
+    if ($ok) { $all[$who][] = $now; if (!$known) $all['*'][] = $now; }
+  } else {                                     // it was the right password: that try does not count
+    unset($all[$who]); if (!$known && !empty($all['*'])) array_pop($all['*']);
+  }
+  ftruncate($h, 0); rewind($h); fwrite($h, json_encode($all)); fclose($h);
+  return $ok;
+}
+$known = hash_equals(mark($hash), (string) ($_COOKIE[$https ? '__Host-mavknown' : 'mavknown'] ?? ''));
 
 $message = '';
 if ($path === '/login' && $_SERVER['REQUEST_METHOD'] === 'POST') {
-  if (too_many()) $message = 'Too many tries. Wait fifteen minutes.';
-  elseif (password_verify((string) ($_POST['password'] ?? ''), $hash)) { session_regenerate_id(true); $_SESSION['in'] = hash('sha256', $hash); header('Location: /', true, 303); exit; }
-  else { too_many(true); sleep(1); $message = 'That password is not right.'; }
+  if (!tries('attempt', $known)) { http_response_code(429); $message = 'Too many tries. Wait a while, then try again.'; }
+  elseif (password_verify((string) ($_POST['password'] ?? ''), $hash)) {
+    tries('right', $known);
+    if (session_status() !== PHP_SESSION_ACTIVE) session_start();
+    session_regenerate_id(true); $_SESSION['in'] = hash('sha256', $hash); remember_browser($hash); header('Location: /', true, 303); exit;
+  }
+  else { sleep(1); $message = 'That password is not right.'; }
 }
-if ($path === '/logout' && $_SERVER['REQUEST_METHOD'] === 'POST') { $_SESSION = []; session_destroy(); header('Location: /', true, 303); exit; }
+if ($path === '/logout' && $_SERVER['REQUEST_METHOD'] === 'POST') { $_SESSION = []; if (session_status() === PHP_SESSION_ACTIVE) session_destroy(); header('Location: /', true, 303); exit; }
 
 // The FAA's flight-restriction service does not let other sites' pages read it, so it is passed through here.
 if ($path === '/tfr') {
@@ -135,18 +174,21 @@ if ($path === '/tfr') {
 if ($path === '/password' && $_SERVER['REQUEST_METHOD'] === 'POST') {
   if (!$signedIn) send(401, ['error' => 'Sign in again']);
   if (($_SERVER['HTTP_X_HUB'] ?? '') !== '1') send(403, ['error' => 'Refused']);
-  if (too_many()) send(429, ['error' => 'Too many tries. Wait fifteen minutes.']);
+  if (!tries('attempt', true)) send(429, ['error' => 'Too many tries. Wait a while, then try again.']);
   $o = json_decode((string) file_get_contents('php://input', false, null, 0, 4096), true);
   $current = is_string($o['current'] ?? null) ? $o['current'] : ''; $new = is_string($o['new'] ?? null) ? $o['new'] : '';
-  if (!password_verify($current, $hash)) { too_many(true); sleep(1); send(400, ['error' => 'The current password is not right']); }
-  if (strlen($new) < 10 || strlen($new) > 72 || preg_match('/[\x00-\x1f\x7f]/', $new)) send(400, ['error' => 'Use 10 to 72 characters']);
+  if (!password_verify($current, $hash)) { sleep(1); send(400, ['error' => 'The current password is not right']); }
+  tries('right', true);
+  // short is allowed, but not the ones every guesser tries first
+  if (in_array(strtolower($new), ['123456', '1234567', '12345678', '123456789', '1234567890', 'password', 'password1', 'qwerty', 'qwerty123', '111111', '000000', 'abc123', 'letmein', 'iloveyou', 'mavlink'], true)) send(400, ['error' => 'That one is too easy to guess']);
+  if (strlen($new) < 6 || strlen($new) > 72 || preg_match('/[\x00-\x1f\x7f]/', $new)) send(400, ['error' => 'Use 6 to 72 characters']);
   $next = ['hash' => password_hash($new, PASSWORD_DEFAULT), 'changed' => time()];
   // A copy only the owner can open: locked with a public key whose other half never leaves their computer (cloud/password.sh).
   if (is_file("$private/reveal.pub") && function_exists('openssl_public_encrypt')
       && openssl_public_encrypt($new, $sealed, (string) file_get_contents("$private/reveal.pub"), OPENSSL_PKCS1_OAEP_PADDING)) $next['sealed'] = base64_encode($sealed);
   $f = "$private/password.json";
   if (file_put_contents("$f.tmp", json_encode($next), LOCK_EX) === false || !chmod("$f.tmp", 0600) || !rename("$f.tmp", $f)) send(500, ['error' => 'The new password could not be saved']);
-  $_SESSION['in'] = hash('sha256', $next['hash']);   // same session: a new id would be lost to requests already on their way
+  remember_browser($next['hash']); $_SESSION['in'] = hash('sha256', $next['hash']);   // same session: a new id would be lost to requests already on their way
   send(200, ['ok' => true]);
 }
 
@@ -170,7 +212,8 @@ if ($path === '/plans' || $path === '/plans/delete') {
 if ($path !== '/' && $path !== '/login') { http_response_code(404); exit('Not found'); }
 header('Cache-Control: no-store');
 if ($signedIn) {   // the hub's own dashboard, showing only the planner
-  echo str_replace('<head>', '<head><script src="/cloud-page.js"></script>', (string) file_get_contents(__DIR__ . '/app.html'));
+  $page = str_replace('<head>', '<head><script src="/cloud-page.js"></script>', (string) file_get_contents(__DIR__ . '/app.html'));
+  policy($page); echo $page;
   exit;
 }
 ?><!doctype html>

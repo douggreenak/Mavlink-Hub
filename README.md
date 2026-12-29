@@ -494,7 +494,10 @@ folder and is left out of backups.
 
 ### The password
 
-**Change password** at the top of the cloud page sets a new one and signs other browsers out. The hub key does not change.
+**Change password** at the top of the cloud page sets a new one (6 characters or more, not one of the obvious ones) and signs other browsers out. The hub key does not change.
+
+Guessing is limited: ten wrong tries in fifteen minutes from one address, and fifty an hour from all browsers that have
+never signed in. If someone is hammering the site, a new browser may have to wait; ones you already use are not affected.
 
 To see the current password, run `cloud/password.sh` on the computer that deploys the site. The server holds only a hash,
 plus a copy encrypted with a key that stays on that computer.

@@ -86,6 +86,7 @@ test('wrong key, no key, odd answers and "off"', async () => {
 });
 
 const hasPhp = spawnSync('php', ['-v']).status === 0 && spawnSync('bash', ['-c', 'true']).status === 0;
+const sessionOf = (res) => res.headers.getSetCookie().filter((c) => c.startsWith('mavcloud=')).pop().split(';')[0];
 const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
 
 test('the cloud site: sign in, save a plan, and a hub downloads it', { skip: !hasPhp && 'PHP is not installed' }, async (t) => {
@@ -107,7 +108,7 @@ test('the cloud site: sign in, save a plan, and a hub downloads it', { skip: !ha
 
   const login = await fetch(base + '/login', { method: 'POST', body: new URLSearchParams({ password }), redirect: 'manual' });
   assert.strictEqual(login.status, 303);
-  const cookie = login.headers.getSetCookie().pop().split(';')[0];
+  const cookie = sessionOf(login);
   assert.match(await (await fetch(base + '/', { headers: { Cookie: cookie } })).text(), /<head><script src="\/cloud-page\.js">/);
 
   const post = (url, body, headers = { 'X-Hub': '1' }) => fetch(base + url, { method: 'POST', headers: { Cookie: cookie, ...headers }, body: JSON.stringify(body) });
@@ -135,9 +136,10 @@ test('the cloud site: sign in, save a plan, and a hub downloads it', { skip: !ha
   const pair = require('crypto').generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
   fs.writeFileSync(path.join(priv, 'reveal.pub'), pair.publicKey);
   const signIn = (pw) => fetch(base + '/login', { method: 'POST', body: new URLSearchParams({ password: pw }), redirect: 'manual' });
-  const other = (await signIn(password)).headers.getSetCookie().pop().split(';')[0];
+  const other = sessionOf(await signIn(password));
   assert.strictEqual((await post('/password', { current: 'wrong', new: 'a brand new password' })).status, 400);
   assert.strictEqual((await post('/password', { current: password, new: 'short' })).status, 400);
+  assert.strictEqual((await post('/password', { current: password, new: '123456' })).status, 400);
   const change = await post('/password', { current: password, new: 'a brand new password' });
   assert.strictEqual(change.status, 200);
   assert.strictEqual((await fetch(base + '/plans', { headers: { Cookie: other } })).status, 401);
@@ -162,4 +164,19 @@ test('the cloud site: sign in, save a plan, and a hub downloads it', { skip: !ha
 
   for (let i = 0; i < 10; i++) await fetch(base + '/login', { method: 'POST', body: new URLSearchParams({ password: 'no' }) });
   assert.match(await (await signIn('a brand new password')).text(), /Too many tries/);
+
+  // many addresses guessing together are stopped too, without locking out a browser that has signed in before
+  const tries = path.join(priv, 'tries.json'), now = Math.floor(Date.now() / 1000);
+  fs.writeFileSync(tries, JSON.stringify({ '*': Array(50).fill(now) }));
+  assert.strictEqual((await signIn('a brand new password')).status, 429);
+  const mark = require('crypto').createHmac('sha256', JSON.parse(fs.readFileSync(path.join(priv, 'password.json'), 'utf8')).hash).update('this browser has signed in').digest('hex');
+  const again = await fetch(base + '/login', { method: 'POST', headers: { Cookie: 'mavknown=' + mark }, body: new URLSearchParams({ password: 'a brand new password' }), redirect: 'manual' });
+  assert.strictEqual(again.status, 303);
+
+  // a passing visitor leaves no session behind, and the page's policy allows its own inline script only
+  const visit = await fetch(base + '/');
+  assert.deepStrictEqual(visit.headers.getSetCookie(), []);
+  const home = await fetch(base + '/', { headers: { Cookie: sessionOf(again) } });
+  assert.match(home.headers.get('content-security-policy'), /script-src 'self' 'sha256-[^;]+';/);
+  assert.doesNotMatch(home.headers.get('content-security-policy'), /unsafe-eval|script-src[^;]*unsafe-inline/);
 });
