@@ -11,7 +11,7 @@ const R_M = 111320, RAD = Math.PI / 180;
 
 // ---- State ----
 const plan = { home: null, wps: [], rth: true, land: false, laps: 1, smooth: true };
-const opt = { alt: 100, clear: 30, speed: 18, bank: 35, loiter: 75, climb: 20, windFrom: 0, wind: 0, endure: 0, img: 'sat', drag: 'move' };
+const opt = { alt: 100, clear: 30, speed: 18, bank: 35, loiter: 75, climb: 20, windFrom: 0, wind: 0, endure: 0, img: 'sat', drag: 'move', show: 'both' };
 // What the sums need from those settings.
 const sums = () => ({ speed: opt.speed, bank: opt.bank, loiter: opt.loiter, climb: opt.climb, wind: { from: opt.windFrom, speed: opt.wind } });
 let adding = 'wp';          // what the next click places
@@ -96,6 +96,11 @@ function wantDem() {
   const R = mesh.R || cam.dist, z = demZoom(R), a = toLL(mesh.cx - R, mesh.cz + R), b = toLL(mesh.cx + R, mesh.cz - R);
   const [x0, y0] = demTileOf(z, a.lat, a.lon), [x1, y1] = demTileOf(z, b.lat, b.lon);
   for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) need.set(z + '/' + x + '/' + y, [z, x, y]);
+  if (mesh.Ro) { // and coarse ones for the distance, out to the haze
+    const c = toLL(mesh.cx - mesh.Ro, mesh.cz + mesh.Ro), d = toLL(mesh.cx + mesh.Ro, mesh.cz - mesh.Ro);
+    const [u0, v0] = demTileOf(9, c.lat, c.lon), [u1, v1] = demTileOf(9, d.lat, d.lon);
+    for (let x = u0; x <= u1 && x - u0 < 12; x++) for (let y = v0; y <= v1 && y - v0 < 12; y++) need.set('9/' + x + '/' + y, [9, x, y]);
+  }
   // the route itself is checked against the finest tiles, whatever the view is zoomed to
   if (plan.home) add(12, plan.home.lat, plan.home.lon);
   for (const leg of res.legs) if (res.length < 200000) for (let k = 0; k < leg.samples.length; k += 10) add(12, leg.samples[k].lat, leg.samples[k].lon);
@@ -103,57 +108,74 @@ function wantDem() {
   for (const [zz, x, y] of need.values()) { if (DEM.busy >= 6) break; demLoad(zz, x, y); }
 }
 
-const TEX = { key: '', cv: null, cx: null, tex: null, rect: [0, 1, 1, 1], need: [], imgs: new Map(), busy: 0, dirty: false, last: 0, ok: 0 };
+// Three pictures, one over another: coarse out to the haze, finer across the middle, sharpest where the view is aimed.
+const TEX = { layers: [0, 1, 2].map(() => ({ key: '', cv: null, cx: null, tex: null, rect: [0, 1, 1, 1], need: [], dirty: false, ok: 0 })), imgs: new Map(), busy: 0, last: 0 };
 function wantImagery(now) {
   const R = mesh.R; if (!R) return;
-  const layer = opt.img === 'sat' ? 'sat' : 'street';
-  const z = clamp(Math.floor(Math.log2(7 * 40075017 * Math.cos(org.lat * RAD) / (2 * R))), 3, 17);
-  const c = toLL(mesh.cx - R, mesh.cz + R), [tx0, ty0] = demTileOf(z, c.lat, c.lon), key = layer + '/' + z + '/' + tx0 + '/' + ty0 + '/' + org.lat + ',' + org.lon;
-  if (TEX.key !== key) {
-    TEX.key = key; TEX.layer = layer; TEX.z = z; TEX.tx0 = tx0; TEX.ty0 = ty0; TEX.dirty = true; TEX.ok = 0; TEX.need = [];
-    for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) if (tx0 + i >= 0 && ty0 + j >= 0 && tx0 + i < 2 ** z && ty0 + j < 2 ** z) TEX.need.push([tx0 + i, ty0 + j]);
-    const [x0, z0] = toW(v3dTileLat(z, ty0), v3dTileLon(z, tx0)), [x1, z1] = toW(v3dTileLat(z, ty0 + 8), v3dTileLon(z, tx0 + 8));
-    TEX.rect = [x0, z0, x1 - x0, z0 - z1];
-  }
-  for (const [x, y] of TEX.need) {
-    if (TEX.busy >= 8) break;
-    const k = TEX.layer + '/' + TEX.z + '/' + x + '/' + y, old = TEX.imgs.get(k);
+  const layer = opt.img === 'sat' ? 'sat' : 'street', maxZ = layer === 'sat' ? 17 : 18;
+  const views = [[mesh.cx, mesh.cz, mesh.Ro], [mesh.cx, mesh.cz, R], [cam.tx, cam.tz, clamp(cam.dist * 0.6, 250, R * 0.5)]];
+  const want = new Set();
+  TEX.layers.forEach((t, n) => {
+    const [x, z, half] = views[n];
+    const zm = clamp(Math.floor(Math.log2(7 * 40075017 * Math.cos(org.lat * RAD) / (2 * half))), 3, maxZ);
+    const c = toLL(x - half, z + half), [tx0, ty0] = demTileOf(zm, c.lat, c.lon), key = layer + '/' + zm + '/' + tx0 + '/' + ty0 + '/' + org.lat + ',' + org.lon;
+    if (t.key !== key) {
+      t.key = key; t.dirty = true; t.tx0 = tx0; t.ty0 = ty0; t.need = [];
+      for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) if (tx0 + i >= 0 && ty0 + j >= 0 && tx0 + i < 2 ** zm && ty0 + j < 2 ** zm) t.need.push([tx0 + i, ty0 + j, layer + '/' + zm + '/' + (tx0 + i) + '/' + (ty0 + j)]);
+      const [x0, z0] = toW(v3dTileLat(zm, ty0), v3dTileLon(zm, tx0)), [x1, z1] = toW(v3dTileLat(zm, ty0 + 8), v3dTileLon(zm, tx0 + 8));
+      t.rect = [x0, z0, x1 - x0, z0 - z1];
+    }
+    for (const [, , k] of t.need) want.add(k);
+  });
+  for (const k of want) {
+    if (TEX.busy >= 12) break;
+    const old = TEX.imgs.get(k);
     if (old && !(old.s === 'fail' && now - old.at > 30000)) continue;
     const e = { img: new Image(), s: 'load', at: 0 }; TEX.imgs.set(k, e); TEX.busy++;
+    const done = () => { TEX.busy--; for (const t of TEX.layers) if (t.need.some((q) => q[2] === k)) t.dirty = true; };
     e.img.crossOrigin = 'anonymous'; // the cloud site sends tile requests on to their publishers; the 3D view may only use them this way
-    e.img.onload = () => { e.s = 'ok'; TEX.busy--; TEX.dirty = true; };
-    e.img.onerror = () => { e.s = 'fail'; e.at = performance.now(); TEX.busy--; TEX.dirty = true; };
+    e.img.onload = () => { e.s = 'ok'; done(); };
+    e.img.onerror = () => { e.s = 'fail'; e.at = performance.now(); done(); };
     e.img.src = '/tiles/' + k;
   }
-  if (TEX.imgs.size > 600) for (const k of [...TEX.imgs.keys()].slice(0, 300)) if (TEX.imgs.get(k).s !== 'load') TEX.imgs.delete(k);
-  if (!TEX.dirty || now - TEX.last < 250) return;
-  TEX.dirty = false; TEX.last = now; TEX.cx.clearRect(0, 0, 2048, 2048); TEX.ok = 0;
-  for (const [x, y] of TEX.need) { const e = TEX.imgs.get(TEX.layer + '/' + TEX.z + '/' + x + '/' + y); if (e && e.s === 'ok') { TEX.cx.drawImage(e.img, (x - TEX.tx0) * 256, (y - TEX.ty0) * 256); TEX.ok++; } }
-  gl.bindTexture(gl.TEXTURE_2D, TEX.tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, TEX.cv); gl.generateMipmap(gl.TEXTURE_2D);
-  dirty3d = true;
+  if (TEX.imgs.size > 900) for (const k of [...TEX.imgs.keys()]) if (!want.has(k) && TEX.imgs.get(k).s !== 'load') TEX.imgs.delete(k);
+  if (now - TEX.last < 250 || !TEX.layers.some((t) => t.dirty)) return;
+  TEX.last = now;
+  for (const t of TEX.layers) {
+    if (!t.dirty) continue;
+    t.dirty = false; t.ok = 0; t.cx.clearRect(0, 0, 2048, 2048);
+    for (const [x, y, k] of t.need) { const e = TEX.imgs.get(k); if (e && e.s === 'ok') { t.cx.drawImage(e.img, (x - t.tx0) * 256, (y - t.ty0) * 256); t.ok++; } }
+    gl.bindTexture(gl.TEXTURE_2D, t.tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, t.cv); gl.generateMipmap(gl.TEXTURE_2D);
+    dirty3d = true;
+  }
 }
 
 // ---- Terrain mesh and drawing ----
-const N = 200;
+const N = 220;
 function buildMesh() {
   const want = clamp(cam.dist * 1.6, 1500, 40000);
   const moved = Math.hypot(cam.tx - mesh.cx, cam.tz - mesh.cz) > mesh.R * 0.3 || want > mesh.R * 1.3 || want < mesh.R / 1.6;
-  if (!mesh.R || moved) { mesh.cx = cam.tx; mesh.cz = cam.tz; mesh.R = want; }
+  if (!mesh.R || moved) { mesh.cx = cam.tx; mesh.cz = cam.tz; mesh.R = want; mesh.Ro = clamp(want * 6, 14000, 90000); }
   const key = [mesh.cx, mesh.cz, mesh.R, DEM.ver, base()].join('|');
   if (key === mesh.key) return;
   mesh.key = key; dirty3d = true;
-  const S = N + 1, C = 2 * mesh.R / N, h = new Float32Array(S * S), col = [], nrm = new Float32Array(S * S * 3);
+  const S = N + 1;
+  // most of the grid covers the middle (R); the rest widens quickly to the outer edge (Ro)
+  const spread = (i) => { const u = i / N * 2 - 1, a = Math.abs(u), k = 0.72, t = (a - k) / (1 - k); return Math.sign(u) * (a <= k ? a / k * mesh.R : mesh.R + (mesh.Ro - mesh.R) * (0.25 * t + 0.75 * t * t)); };
+  const X = Array.from({ length: S }, (_, i) => mesh.cx + spread(i)), Z = Array.from({ length: S }, (_, j) => mesh.cz + spread(j));
+  const h = new Float32Array(S * S), col = [], nrm = new Float32Array(S * S * 3);
   for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
-    const x = mesh.cx - mesh.R + i * C, z = mesh.cz - mesh.R + j * C, p = toLL(x, z), g = groundAt(p.lat, p.lon), k = j * S + i, a = g ?? 0;
+    const p = toLL(X[i], Z[j]), g = groundAt(p.lat, p.lon), k = j * S + i, a = g ?? 0;
     h[k] = g == null ? 0 : g - base();
     col[k] = a < 1 ? V3D_WATER : a < 300 ? v3dLerp(V3D_LOW, V3D_MID, a / 300) : a < 1000 ? v3dLerp(V3D_MID, V3D_HI, (a - 300) / 700) : v3dLerp(V3D_HI, V3D_ROCK, clamp((a - 1000) / 1000, 0, 1));
   }
   for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
-    const dx = (h[j * S + Math.min(N, i + 1)] - h[j * S + Math.max(0, i - 1)]) / (2 * C), dz = (h[Math.min(N, j + 1) * S + i] - h[Math.max(0, j - 1) * S + i]) / (2 * C), l = Math.hypot(dx, 1, dz);
+    const i0 = Math.max(0, i - 1), i1 = Math.min(N, i + 1), j0 = Math.max(0, j - 1), j1 = Math.min(N, j + 1);
+    const dx = (h[j * S + i1] - h[j * S + i0]) / (X[i1] - X[i0]), dz = (h[j1 * S + i] - h[j0 * S + i]) / (Z[j1] - Z[j0]), l = Math.hypot(dx, 1, dz);
     nrm.set([-dx / l, 1 / l, -dz / l], (j * S + i) * 3);
   }
   const tris = new Float32Array(N * N * 6 * 9); let o = 0;
-  const put = (i, j) => { const k = j * S + i; tris[o++] = mesh.cx - mesh.R + i * C; tris[o++] = h[k]; tris[o++] = mesh.cz - mesh.R + j * C; tris.set(col[k], o); o += 3; tris.set(nrm.subarray(k * 3, k * 3 + 3), o); o += 3; };
+  const put = (i, j) => { const k = j * S + i; tris[o++] = X[i]; tris[o++] = h[k]; tris[o++] = Z[j]; tris.set(col[k], o); o += 3; tris.set(nrm.subarray(k * 3, k * 3 + 3), o); o += 3; };
   for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { put(i, j); put(i, j + 1); put(i + 1, j + 1); put(i, j); put(i + 1, j + 1); put(i + 1, j); }
   v3dUpload(gl, G.buf, tris, false);
 }
@@ -173,16 +195,20 @@ function initGL() {
   for (const n of ['uVP', 'uM', 'uEye', 'uFa', 'uFb', 'uFog', 'uLit', 'uAlpha', 'uTR', 'uTR2', 'uTR3', 'uTex', 'uTex2', 'uTex3', 'uTexMix', 'uTexMix2', 'uTexMix3']) loc[n] = gl.getUniformLocation(p, n);
   for (const n of ['uGrain']) loc[n] = gl.getUniformLocation(p, n);
   G = { p, loc, sky: v3dSkyProgram(gl, prog), buf: { buf: gl.createBuffer(), n: 0 } };
-  TEX.cv = document.createElement('canvas'); TEX.cv.width = TEX.cv.height = 2048; TEX.cx = TEX.cv.getContext('2d');
-  TEX.tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, TEX.tex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.generateMipmap(gl.TEXTURE_2D);
+  const aniso = gl.getExtension('EXT_texture_filter_anisotropic'); // keeps the ground sharp seen at a slant
+  for (const t of TEX.layers) {
+    t.cv = t.cv || document.createElement('canvas'); t.cv.width = t.cv.height = 2048; t.cx = t.cv.getContext('2d'); t.key = ''; t.ok = 0;
+    t.tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t.tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+    gl.generateMipmap(gl.TEXTURE_2D);
+  }
   if (c.dataset.watched) return;   // once: initGL runs again each time the context comes back
   c.dataset.watched = '1';
   c.addEventListener('webglcontextlost', (e) => e.preventDefault());
-  c.addEventListener('webglcontextrestored', () => { try { mesh.key = ''; TEX.key = ''; initGL(); dirtyAll = true; } catch (e) {} });
+  c.addEventListener('webglcontextrestored', () => { try { mesh.key = ''; initGL(); dirtyAll = true; } catch (e) {} });
 }
 
 function drawScene() {
@@ -194,15 +220,18 @@ function drawScene() {
   const VW = M4.lookAt(new Float32Array(16), eye, t, [0, 1, 0]), PR = M4.persp(new Float32Array(16), FOV, w / h, Math.max(5, cam.dist / 200), 300000), VP = M4.mul(new Float32Array(16), PR, VW);
   const L = G.loc; gl.useProgram(G.p);
   gl.uniformMatrix4fv(L.uVP, false, VP); gl.uniform3fv(L.uEye, eye); gl.uniform3fv(L.uFog, V3D_HOR);
-  gl.uniform1f(L.uFa, cam.dist * 2); gl.uniform1f(L.uFb, cam.dist * 7 + 10000);
-  gl.uniform1i(L.uTex, 0); gl.uniform1i(L.uTex2, 0); gl.uniform1i(L.uTex3, 0);
-  gl.uniform1f(L.uTexMix, TEX.ok ? 1 : 0); gl.uniform1f(L.uTexMix2, 0); gl.uniform1f(L.uTexMix3, 0);
-  for (const n of ['uTR', 'uTR2', 'uTR3']) gl.uniform4fv(L[n], TEX.rect);
-  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, TEX.tex);
+  gl.uniform1f(L.uFa, cam.dist + mesh.Ro * 0.25); gl.uniform1f(L.uFb, cam.dist * 0.5 + mesh.Ro * 0.92); // the haze closes before the land ends
+  const textured = TEX.layers.some((t) => t.ok);
+  TEX.layers.forEach((t, n) => {
+    const s = n ? String(n + 1) : '';
+    gl.activeTexture(gl.TEXTURE0 + n); gl.bindTexture(gl.TEXTURE_2D, t.tex);
+    gl.uniform1i(L['uTex' + s], n); gl.uniform1f(L['uTexMix' + s], t.ok ? 1 : 0); gl.uniform4fv(L['uTR' + s], t.rect);
+  });
+  gl.activeTexture(gl.TEXTURE0);
   if (!G.buf.n) return;
   gl.bindBuffer(gl.ARRAY_BUFFER, G.buf.buf);
   for (let i = 0; i < 3; i++) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 36, i * 12); }
-  gl.uniformMatrix4fv(L.uM, false, M4.id()); gl.uniform1f(L.uLit, TEX.ok ? 0.75 : 1); gl.uniform1f(L.uAlpha, 1); gl.uniform1f(L.uGrain, 1);
+  gl.uniformMatrix4fv(L.uM, false, M4.id()); gl.uniform1f(L.uLit, textured ? 0.6 : 1); gl.uniform1f(L.uAlpha, 1); gl.uniform1f(L.uGrain, 1);
   gl.drawArrays(gl.TRIANGLES, 0, G.buf.n);
 }
 
@@ -421,6 +450,10 @@ function newPlan() {
   $('planname').value = ''; sel = -1; changed();
 }
 
+// Where the map was last looked at, so an empty plan opens there again.
+function rememberPlace() { try { localStorage.setItem('planplace', JSON.stringify([+org.lat.toFixed(5), +org.lon.toFixed(5)])); } catch (e) {} }
+function lastPlace() { try { const p = JSON.parse(localStorage.getItem('planplace')); return Array.isArray(p) && p.every(Number.isFinite) ? p : null; } catch (e) { return null; } }
+
 // ---- The flat map ----
 let pm = null, pmLine = null, pmTiles = null, pmMarks = [], quiet = false, pmLayer = '';
 function initMap(start) {
@@ -431,7 +464,7 @@ function initMap(start) {
   pm.on('moveend', () => { // moving the map by hand takes the 3D view with it
     if (quiet || !pm.getSize().y) return;
     const c = pm.getCenter().wrap(), b = pm.getBounds();
-    setOrigin(c.lat, c.lng); cam.dist = clamp((b.getNorth() - b.getSouth()) * R_M * 1.1, 900, 60000);
+    setOrigin(c.lat, c.lng); cam.dist = clamp((b.getNorth() - b.getSouth()) * R_M * 1.1, 900, 60000); rememberPlace();
   });
 }
 function mapRefresh() {
@@ -692,6 +725,9 @@ function syncControls() {
   $('planimg').textContent = opt.img === 'sat' ? 'Imagery: Satellite' : 'Imagery: Map';
   $('plandrag').textContent = opt.drag === 'move' ? 'Drag moves: Position' : 'Drag moves: Height';
   $('planundo').disabled = !undo.length;
+  for (const b of $('planshow').children) b.classList.toggle('on', b.dataset.show === opt.show);
+  $('plangrid').dataset.show = opt.show;
+  $('planhint').textContent = !plan.home ? 'Click where you will take off' : !plan.wps.length ? 'Now click to add waypoints' : adding !== 'wp' ? `Click where the ${KINDS[adding].name.toLowerCase()} goes` : '';
   $('planhere').style.display = typeof Home !== 'undefined' && Home ? '' : 'none';
 }
 
@@ -723,6 +759,15 @@ function initControls() {
   $('planitem').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
   window.addEventListener('afterprint', () => document.body.classList.remove('printlog'));
   window.addEventListener('keydown', (e) => { if (view === 'plan' && (e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName)) { e.preventDefault(); $('planundo').click(); } });
+  $('planshow').onclick = (e) => {
+    const v = e.target.dataset.show; if (!v) return;
+    opt.show = v; shown = ''; changed();
+  };
+  if (window.isSecureContext && navigator.geolocation) $('planloc').style.display = ''; // browsers only offer it over https or on this computer
+  $('planloc').onclick = () => navigator.geolocation.getCurrentPosition(({ coords }) => {
+    setOrigin(coords.latitude, coords.longitude); cam.dist = 3000; mesh.R = 0; rememberPlace();
+    if (pm) { quiet = true; pm.setView([coords.latitude, coords.longitude], 15, { animate: false }); quiet = false; }
+  }, () => say('Your location is not available', 5000), { timeout: 10000 });
   $('planimg').onclick = () => { opt.img = opt.img === 'sat' ? 'map' : 'sat'; changed(); };
   $('plandrag').onclick = () => { opt.drag = opt.drag === 'move' ? 'alt' : 'move'; changed(); };
   $('planfit').onclick = frameRoute;
@@ -841,6 +886,7 @@ function initControls() {
   c.addEventListener('pointerup', stop); c.addEventListener('pointercancel', stop);
 }
 
+let fitted = '';
 let started = false, failed = '', demSeen = -1, shown = '', lastDem = 0, note = '';
 function start() {
   started = true;
@@ -851,16 +897,22 @@ function frame(now) {
   requestAnimationFrame(frame);
   if (view !== 'plan') { shown = ''; return; }
   if (!started) start();
+  document.body.classList.add('planning');
+  $('plangrid').dataset.show = opt.show;
+  // on a wide screen the map, height profile and side panel together fill the window exactly
+  const work = $('planwork'), tall = window.innerWidth > 1000 ? Math.max(560, Math.round(window.innerHeight - work.getBoundingClientRect().top - window.scrollY - 12)) + 'px' : '';
+  if (work.style.height !== tall) work.style.height = tall;
   // somewhere to look: the route, else the aircraft, else the same default as the Offline map
   if (!shown) {
-    const p = plan.home || plan.wps[0], here = typeof Home !== 'undefined' && Home ? [Home.lat, Home.lon] : P.length ? P.at(-1) : [64.8378, -147.7164];
+    const p = plan.home || plan.wps[0], here = typeof Home !== 'undefined' && Home ? [Home.lat, Home.lon] : P.length ? P.at(-1) : lastPlace() || [64.8378, -147.7164];
     initMap(p ? [p.lat, p.lon] : here);
     if (pm) { quiet = true; pm.invalidateSize(); quiet = false; }
     if (!org) { if (p) frameRoute(); else setOrigin(here[0], here[1]); }
     dirtyAll = true; refreshSaved(); refreshCloud(true);
   }
-  const [w, h] = wsize(), dpr = window.devicePixelRatio || 1;
-  const look = [cfg.units, document.documentElement.dataset.mode, w, h, !!(typeof Home !== 'undefined' && Home)].join();
+  const [w, h] = wsize(), dpr = window.devicePixelRatio || 1, mapbox = $('planmap').clientWidth + 'x' + $('planmap').clientHeight;
+  if (mapbox !== fitted && pm) { fitted = mapbox; quiet = true; pm.invalidateSize(); quiet = false; }
+  const look = [cfg.units, document.documentElement.dataset.mode, opt.show, w, h, !!(typeof Home !== 'undefined' && Home)].join();
   if (look !== shown) { shown = look; dirtyAll = true; for (const id of ['plangl', 'planov']) { $(id).width = Math.round(w * dpr); $(id).height = Math.round(h * dpr); } if (pm) { quiet = true; pm.invalidateSize(); quiet = false; } }
   if (DEM.ver !== demSeen && now - lastDem > 200) { demSeen = DEM.ver; lastDem = now; dirtyAll = true; }
   if (dirtyAll) {

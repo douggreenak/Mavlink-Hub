@@ -423,6 +423,9 @@ a fraction of a second. INAV's default is only two reports a second over the rad
 The **Plan** tab lays out routes on the real terrain, in 3D and on a flat map side by side, and exports them as INAV
 autopilot missions.
 
+On a wide screen the map, 3D view, height profile and route controls fit on one screen; the flight log is below. The
+**Map / Both / 3D** buttons choose which view gets the space, and **My location** (over https) jumps to where you are.
+
 - **Add:** click either view. The first click sets the launch point (H); each one after that adds a waypoint.
 - **Move:** drag a waypoint or pattern in either view. For height, drag its dot in the side view, type it, or
   Shift-drag it in 3D (on a touch screen, switch *Drag moves* to *Height*).
