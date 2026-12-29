@@ -48,7 +48,9 @@ const wpY = (p) => (plan.home ? p.alt : yAt(...toW(p.lat, p.lon)) + p.alt);
 const markY = (p) => (kindOf(p) === 'approach' ? yAt(...toW(p.lat, p.lon)) : wpY(p));
 
 function setOrigin(lat, lon) {
-  org = { lat, lon }; cam.tx = cam.tz = 0; mesh.key = ''; dirtyAll = true;
+  const mid = org && mesh.R ? toLL(mesh.cx, mesh.cz) : null;
+  org = { lat, lon }; cam.tx = cam.tz = 0;
+  if (mid) [mesh.cx, mesh.cz] = toW(mid.lat, mid.lon); mesh.key = ''; dirtyAll = true;
 }
 function wsize() { const e = $('plan3d'); return [e.clientWidth, e.clientHeight]; }
 
@@ -109,7 +111,7 @@ function wantDem() {
 }
 
 // Three pictures, one over another: coarse out to the haze, finer across the middle, sharpest where the view is aimed.
-const TEX = { layers: [0, 1, 2].map(() => ({ key: '', cv: null, cx: null, tex: null, rect: [0, 1, 1, 1], need: [], dirty: false, ok: 0 })), imgs: new Map(), busy: 0, last: 0 };
+const TEX = { layers: [0, 1, 2].map(() => ({ key: '', cv: null, cx: null, tex: null, geo: null, next: null, need: [], dirty: false, since: 0 })), imgs: new Map(), busy: 0, last: 0 };
 function wantImagery(now) {
   const R = mesh.R; if (!R) return;
   const layer = opt.img === 'sat' ? 'sat' : 'street', maxZ = layer === 'sat' ? 17 : 18;
@@ -118,12 +120,11 @@ function wantImagery(now) {
   TEX.layers.forEach((t, n) => {
     const [x, z, half] = views[n];
     const zm = clamp(Math.floor(Math.log2(7 * 40075017 * Math.cos(org.lat * RAD) / (2 * half))), 3, maxZ);
-    const c = toLL(x - half, z + half), [tx0, ty0] = demTileOf(zm, c.lat, c.lon), key = layer + '/' + zm + '/' + tx0 + '/' + ty0 + '/' + org.lat + ',' + org.lon;
+    const c = toLL(x - half, z + half), [tx0, ty0] = demTileOf(zm, c.lat, c.lon), key = layer + '/' + zm + '/' + tx0 + '/' + ty0;
     if (t.key !== key) {
-      t.key = key; t.dirty = true; t.tx0 = tx0; t.ty0 = ty0; t.need = [];
+      t.key = key; t.dirty = true; t.since = now; t.tx0 = tx0; t.ty0 = ty0; t.need = [];
       for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) if (tx0 + i >= 0 && ty0 + j >= 0 && tx0 + i < 2 ** zm && ty0 + j < 2 ** zm) t.need.push([tx0 + i, ty0 + j, layer + '/' + zm + '/' + (tx0 + i) + '/' + (ty0 + j)]);
-      const [x0, z0] = toW(v3dTileLat(zm, ty0), v3dTileLon(zm, tx0)), [x1, z1] = toW(v3dTileLat(zm, ty0 + 8), v3dTileLon(zm, tx0 + 8));
-      t.rect = [x0, z0, x1 - x0, z0 - z1];
+      t.next = [v3dTileLat(zm, ty0), v3dTileLon(zm, tx0), v3dTileLat(zm, ty0 + 8), v3dTileLon(zm, tx0 + 8)]; // north, west, south, east
     }
     for (const [, , k] of t.need) want.add(k);
   });
@@ -143,8 +144,14 @@ function wantImagery(now) {
   TEX.last = now;
   for (const t of TEX.layers) {
     if (!t.dirty) continue;
-    t.dirty = false; t.ok = 0; t.cx.clearRect(0, 0, 2048, 2048);
-    for (const [x, y, k] of t.need) { const e = TEX.imgs.get(k); if (e && e.s === 'ok') { t.cx.drawImage(e.img, (x - t.tx0) * 256, (y - t.ty0) * 256); t.ok++; } }
+    const got = t.need.map(([x, y, k]) => [x, y, TEX.imgs.get(k)]);
+    // swapping in a half-loaded picture shows as blocks popping in, so what is there stays for a moment
+    if (t.geo && got.some(([, , e]) => !e || e.s === 'load') && now - t.since < 2500) continue;
+    t.dirty = false;
+    if (t.geo && !got.some(([, , e]) => e && e.s === 'ok')) continue; // nothing came (no internet): keep the old one
+    t.cx.clearRect(0, 0, 2048, 2048);
+    for (const [x, y, e] of got) if (e && e.s === 'ok') t.cx.drawImage(e.img, (x - t.tx0) * 256, (y - t.ty0) * 256);
+    t.geo = t.next;
     gl.bindTexture(gl.TEXTURE_2D, t.tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, t.cv); gl.generateMipmap(gl.TEXTURE_2D);
     dirty3d = true;
   }
@@ -164,9 +171,12 @@ function buildMesh() {
   const spread = (i) => { const u = i / N * 2 - 1, a = Math.abs(u), k = 0.72, t = (a - k) / (1 - k); return Math.sign(u) * (a <= k ? a / k * mesh.R : mesh.R + (mesh.Ro - mesh.R) * (0.25 * t + 0.75 * t * t)); };
   const X = Array.from({ length: S }, (_, i) => mesh.cx + spread(i)), Z = Array.from({ length: S }, (_, j) => mesh.cz + spread(j));
   const h = new Float32Array(S * S), col = [], nrm = new Float32Array(S * S * 3);
+  const found = []; let sum = 0, known = 0;
+  for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) { const p = toLL(X[i], Z[j]), g = groundAt(p.lat, p.lon); found.push(g); if (g != null) { sum += g; known++; } }
+  const level = known ? sum / known : base();
   for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
-    const p = toLL(X[i], Z[j]), g = groundAt(p.lat, p.lon), k = j * S + i, a = g ?? 0;
-    h[k] = g == null ? 0 : g - base();
+    const k = j * S + i, a = found[k] ?? level;
+    h[k] = a - base();
     col[k] = a < 1 ? V3D_WATER : a < 300 ? v3dLerp(V3D_LOW, V3D_MID, a / 300) : a < 1000 ? v3dLerp(V3D_MID, V3D_HI, (a - 300) / 700) : v3dLerp(V3D_HI, V3D_ROCK, clamp((a - 1000) / 1000, 0, 1));
   }
   for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
@@ -197,7 +207,7 @@ function initGL() {
   G = { p, loc, sky: v3dSkyProgram(gl, prog), buf: { buf: gl.createBuffer(), n: 0 } };
   const aniso = gl.getExtension('EXT_texture_filter_anisotropic'); // keeps the ground sharp seen at a slant
   for (const t of TEX.layers) {
-    t.cv = t.cv || document.createElement('canvas'); t.cv.width = t.cv.height = 2048; t.cx = t.cv.getContext('2d'); t.key = ''; t.ok = 0;
+    t.cv = t.cv || document.createElement('canvas'); t.cv.width = t.cv.height = 2048; t.cx = t.cv.getContext('2d'); t.key = ''; t.geo = null;
     t.tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t.tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -221,11 +231,12 @@ function drawScene() {
   const L = G.loc; gl.useProgram(G.p);
   gl.uniformMatrix4fv(L.uVP, false, VP); gl.uniform3fv(L.uEye, eye); gl.uniform3fv(L.uFog, V3D_HOR);
   gl.uniform1f(L.uFa, cam.dist + mesh.Ro * 0.25); gl.uniform1f(L.uFb, cam.dist * 0.5 + mesh.Ro * 0.92); // the haze closes before the land ends
-  const textured = TEX.layers.some((t) => t.ok);
+  const textured = TEX.layers.some((t) => t.geo);
   TEX.layers.forEach((t, n) => {
     const s = n ? String(n + 1) : '';
     gl.activeTexture(gl.TEXTURE0 + n); gl.bindTexture(gl.TEXTURE_2D, t.tex);
-    gl.uniform1i(L['uTex' + s], n); gl.uniform1f(L['uTexMix' + s], t.ok ? 1 : 0); gl.uniform4fv(L['uTR' + s], t.rect);
+    gl.uniform1i(L['uTex' + s], n); gl.uniform1f(L['uTexMix' + s], t.geo ? 1 : 0);
+    if (t.geo) { const [x0, z0] = toW(t.geo[0], t.geo[1]), [x1, z1] = toW(t.geo[2], t.geo[3]); gl.uniform4fv(L['uTR' + s], [x0, z0, x1 - x0, z0 - z1]); }
   });
   gl.activeTexture(gl.TEXTURE0);
   if (!G.buf.n) return;
@@ -455,11 +466,13 @@ function rememberPlace() { try { localStorage.setItem('planplace', JSON.stringif
 function lastPlace() { try { const p = JSON.parse(localStorage.getItem('planplace')); return Array.isArray(p) && p.every(Number.isFinite) ? p : null; } catch (e) { return null; } }
 
 // ---- The flat map ----
-let pm = null, pmLine = null, pmTiles = null, pmMarks = [], quiet = false, pmLayer = '';
+let pm = null, pmLine = null, pmTiles = null, pmUnder = null, pmMarks = [], quiet = false, pmLayer = '';
 function initMap(start) {
   if (pm || !window.L) return;
   pm = L.map('planmap', { doubleClickZoom: false }).setView(start, 14);
   pmLine = L.layerGroup().addTo(pm);
+  pm.on('zoomstart', () => { pmZooming = true; });
+  pm.on('zoomend', () => { pmZooming = false; dirtyAll = true; });
   pm.on('click', (e) => addPoint(e.latlng.lat, e.latlng.wrap().lng));
   pm.on('moveend', () => { // moving the map by hand takes the 3D view with it
     if (quiet || !pm.getSize().y) return;
@@ -467,14 +480,20 @@ function initMap(start) {
     setOrigin(c.lat, c.lng); cam.dist = clamp((b.getNorth() - b.getSouth()) * R_M * 1.1, 900, 60000); rememberPlace();
   });
 }
+let pmZooming = false, pmDrawn = '';
 function mapRefresh() {
-  if (!pm) return;
+  if (!pm || pmZooming) return;
   if (pmLayer !== opt.img) {
     pmLayer = opt.img;
-    if (pmTiles) pm.removeLayer(pmTiles);
-    pmTiles = L.tileLayer('/tiles/' + (opt.img === 'sat' ? 'sat' : 'street') + '/{z}/{x}/{y}', { maxZoom: 19, attribution: opt.img === 'sat' ? 'Tiles © Esri' : '© OpenStreetMap' }).addTo(pm);
+    if (pmTiles) { pm.removeLayer(pmTiles); pm.removeLayer(pmUnder); }
+    // shows through, blurred, while the sharp tiles for a new zoom are still on their way
+    pmUnder = L.tileLayer('/tiles/' + (opt.img === 'sat' ? 'sat' : 'street') + '/{z}/{x}/{y}', { maxZoom: 19, maxNativeZoom: 8, keepBuffer: 4, zIndex: 0 }).addTo(pm);
+    pmTiles = L.tileLayer('/tiles/' + (opt.img === 'sat' ? 'sat' : 'street') + '/{z}/{x}/{y}', { maxZoom: 19, zIndex: 1, keepBuffer: 4, attribution: opt.img === 'sat' ? 'Tiles © Esri' : '© OpenStreetMap' }).addTo(pm);
     $('planmap').classList.toggle('street', opt.img !== 'sat');
   }
+  const look = JSON.stringify([plan, sel, res.legs.map((l) => l.status), airHits.map((h) => h.text)]);
+  if (look === pmDrawn) return;
+  pmDrawn = look;
   pmLine.clearLayers(); for (const m of pmMarks) pm.removeLayer(m); pmMarks = [];
   for (const leg of res.legs) L.polyline([[leg.a.lat, leg.a.lon], [leg.b.lat, leg.b.lon]], { color: leg.status === 'ok' ? '#2F80ED' : COLOUR[leg.status], weight: 4, dashArray: leg.to < 0 ? '8 7' : '', interactive: false }).addTo(pmLine);
   for (const f of airHits) if (f.feature) L.geoJSON(f.feature, { interactive: false, style: { color: '#c026d3', weight: 2, fillOpacity: .08 } }).addTo(pmLine);
