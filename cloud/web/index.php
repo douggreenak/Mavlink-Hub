@@ -10,7 +10,7 @@ if (PHP_SAPI === 'cli-server' && $path !== '/' && is_file(__DIR__ . $path) && !p
 
 const KINDS = ['wp' => [], 'over' => [], 'orbit' => ['time'], 'race' => ['course', 'leg', 'width', 'side', 'laps'],
   'survey' => ['course', 'len', 'across', 'spacing'], 'square' => ['course', 'spacing', 'legs', 'side'],
-  'sector' => ['course', 'radius', 'side'], 'approach' => ['course', 'final', 'width', 'side'], 'spiral' => ['side']];
+  'sector' => ['course', 'radius', 'side'], 'approach' => ['course', 'final', 'width', 'side'], 'spiral' => ['side'], 'climbhold' => ['course', 'leg', 'width', 'side']];
 const MAX_PLANS = 500, MAX_WPS = 120, KEEP_OLD = 30;
 
 function send(int $status, array $body): never {

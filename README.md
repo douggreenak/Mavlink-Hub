@@ -463,6 +463,8 @@ Choose one under **Click adds**, then click where it goes.
 | Fly-over waypoint | A waypoint that smoothed turns do not cut short |
 | Timed circle | Circles the point for a set time (INAV `POSHOLD_TIME`) |
 | Holding pattern | A racetrack: inbound course, leg length, width, left or right turns, number of laps |
+| Climb or descent circle | Gains or loses height going round, arriving at the height you give it |
+| Climb or descent holding pattern | The same on a racetrack: inbound course, leg length, width, left or right turns |
 | Survey grid | Parallel tracks over a rectangle, for mapping |
 | Expanding square search | The search and rescue pattern that spirals out from a point |
 | Sector search | Three triangles through a point |
@@ -490,8 +492,17 @@ Choose one under **Click adds**, then click where it goes.
 
 ### Climbs and descents that are too steep
 
-The flight check offers to take up the height in circles instead: climbing where the leg starts, or coming down where it
-ends. This adds a *Climb or descent circle* item, flown as ordinary INAV waypoints, which can be moved like any other.
+The flight check offers to take up the height in circles or in a holding pattern instead: climbing where the leg starts,
+or coming down where it ends. This adds a *Climb or descent circle* or *Climb or descent holding pattern* item, flown as
+ordinary INAV waypoints, which can be moved and reshaped like any other. You can also add either one yourself.
+
+### Line of sight to the launch point
+
+The flight check looks for terrain between the launch point and every part of the route, including holding patterns,
+circles and the way home. Where the ground is in the way, the route is purple on the map, the 3D view and the side view
+(with a dashed line at the height that would be seen), and the flight log says *Out of sight*. **Raise the route into
+sight of the launch point** lifts the items that need it; check the heights afterwards, as it does not know about any
+height limit that applies to you. Trees and buildings are not known.
 
 ### Simulator
 
@@ -516,7 +527,7 @@ the battery and stall speed in that cold and air density.
 
 ### Radio and video
 
-The flight check looks for terrain between the launch point and the aircraft, and for distance, using cautious figures
+The flight check judges distance from the launch point using cautious figures
 for a RadioMaster Pocket (ExpressLRS 2.4 GHz) and a DJI O4 Air Unit Pro with Goggles N3: range-check the control link
 beyond 4 km, and do not count on the video beyond 8 km. Trees and buildings are not known.
 

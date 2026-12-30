@@ -222,3 +222,45 @@ test('a height circle takes a climb or descent that is too steep for the leg', (
   assert.ok(first[0].alt > 15 && first[first.length - 2].alt === 150, String(first[0].alt));
   assert.equal(C.clean(north(1, 1, { kind: 'spiral', side: -1 })).side, -1);
 });
+
+test('a holding pattern can take up a climb or descent', () => {
+  const C = require('../plan-core.js'), home = { lat: 61.2, lon: -149.9 }, flat = () => 0;
+  const north = (d, alt, more) => ({ ...C.offset(home, 0, d), alt, ...more });
+  const opt = { speed: 18, bank: 35, loiter: 75, climb: 20 };
+  for (const [from, to] of [[60, 260], [200, 60]]) {
+    const at = to > from ? 600 : 800;
+    const plan = { home, wps: [north(600, from), north(at, to, { kind: 'climbhold', course: 0 }), north(800, to)], rth: true };
+    const r = C.analyse(plan, flat, 30, 30, opt), p = C.perform(plan, r, { ...opt, weight: 900 });
+    assert.deepEqual(r.per.map((x) => x.steep), ['', '', '']);
+    assert.deepEqual([p.climb.hit.size, p.climb.low.size, p.dive.hit.size, p.dive.low.size], [0, 0, 0, 0]);
+    const ring = r.route.items.filter((x) => x.item === 1);
+    assert.equal(ring[0].alt, from); assert.equal(ring[ring.length - 1].alt, to);
+    assert.ok(ring.every((x, k) => !k || (to > from ? x.alt >= ring[k - 1].alt : x.alt <= ring[k - 1].alt)));
+    assert.ok(!r.route.items.some((x) => x.action === 'JUMP'));
+    // whole laps, and no more of them than the height needs: well inside what INAV holds
+    const lap = C.shape(plan.wps[1]).pts.length - 1;
+    assert.equal((ring.length - 1) % lap, 0, String(ring.length));
+    assert.ok(ring.length > lap && ring.length <= 3 * lap + 1, String(ring.length));
+    assert.ok(r.per[1].len < 6000, String(r.per[1].len));
+  }
+  assert.equal(C.clean(north(1, 1, { kind: 'climbhold' })).leg, 400);
+});
+
+test('line of sight to the launch point, over terrain, and raising a route into it', () => {
+  const C = require('../plan-core.js'), home = { lat: 61.2, lon: -149.9 };
+  // a ridge 80 m high between 500 and 600 m north of the launch point
+  const ridge = (lat, lon) => { const d = C.metres(home, { lat, lon: home.lon }); return lat > home.lat && d > 500 && d < 600 ? 80 : 0; };
+  const north = (d, alt) => ({ ...C.offset(home, 0, d), alt });
+  const opt = { speed: 18, bank: 35, loiter: 75, climb: 20 };
+  const plan = { home, wps: [north(300, 100), north(1500, 100)], rth: true };
+  const r = C.analyse(plan, ridge, 30, 30, opt), s = C.sightLines(plan, r, ridge);
+  assert.ok(s.blocked.has(1) && s.hidden > 300, JSON.stringify([...s.blocked]) + s.hidden);
+  assert.ok(!s.blocked.has(0) && s.top > 150, String(s.top));
+  assert.ok(C.fixSight(plan, ridge, 30, opt) > 0);
+  const after = C.sightLines(plan, C.analyse(plan, ridge, 30, 30, opt), ridge);
+  assert.equal(after.blocked.size, 0);
+  assert.ok(plan.wps[1].alt < 350, String(plan.wps[1].alt));
+  // the circle flown at the end of a route that just stops is looked at too
+  const end = { home, wps: [north(1500, 100)], rth: false };
+  assert.ok(C.sightLines(end, C.analyse(end, ridge, 30, 30, opt), ridge).blocked.size > 0);
+});

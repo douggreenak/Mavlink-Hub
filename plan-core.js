@@ -32,6 +32,11 @@ const KINDS = {
     laps: { label: 'Laps', type: 'int', def: 2, min: 1, max: 100 } } },
   spiral: { name: 'Climb or descent circle', tag: 'Height circle', fields: {
     side: { label: 'Turns', type: 'side', def: 1 } } },
+  climbhold: { name: 'Climb or descent holding pattern', tag: 'Height hold', fields: {
+    course: { label: 'Inbound course', type: 'deg', def: 0 },
+    leg: { label: 'Leg length', type: 'len', def: 400, min: 100, max: 20000 },
+    width: { label: 'Width', type: 'len', def: 200, min: 60, max: 5000 },
+    side: { label: 'Turns', type: 'side', def: 1 } } },
   survey: { name: 'Survey grid', tag: 'Survey', fields: {
     course: { label: 'Track course', type: 'deg', def: 0 },
     len: { label: 'Track length', type: 'len', def: 800, min: 50, max: 20000 },
@@ -53,6 +58,8 @@ const KINDS = {
     side: { label: 'Circuit', type: 'side', def: -1 } } },
 };
 const kindOf = (w) => (Object.hasOwn(KINDS, w.kind) ? w.kind : 'wp');
+// an item that changes height while going round: its height is where it finishes
+const isHeight = (w) => kindOf(w) === 'spiral' || kindOf(w) === 'climbhold';
 function field(w, name) {
   const f = KINDS[kindOf(w)].fields[name], v = w[name];
   if (f.type === 'side') return v === 1 || v === -1 ? v : f.def;
@@ -75,14 +82,16 @@ function shape(w) {
   const at = { lat: w.lat, lon: w.lon, alt: w.alt }, kind = kindOf(w), f = (n) => field(w, n);
   const P = (p, extra) => ({ lat: p.lat, lon: p.lon, alt: w.alt, ...extra });
   if (kind === 'orbit') return { pts: [P(at, { action: 'POSHOLD_TIME', p1: Math.round(f('time')) })] };
-  if (kind === 'race') {
+  if (kind === 'race' || kind === 'climbhold') {
     // The fix is where the inbound leg ends. Turn there, fly the outbound leg, turn again, come back.
     const c = f('course'), s = f('side'), leg = f('leg'), r = f('width') / 2, side = c + 90 * s;
     const fix = at, abeam = offset(fix, side, 2 * r), far = offset(abeam, c + 180, leg), start = offset(far, side + 180, 2 * r);
     // each end is a half circle, drawn with enough points that the aircraft flies it as one smooth turn
     const steps = clampN(Math.floor(Math.PI * r / 40), 2, 6);
     const turn = (from, first) => { const centre = offset(from, side, r); return Array.from({ length: steps - 1 }, (_, k) => offset(centre, first + 180 * (k + 1) / steps * s, r)); };
-    const pts = [fix, ...turn(fix, side + 180), abeam, far, ...turn(start, side), start].map((p) => P(p)), laps = f('laps');
+    const pts = [fix, ...turn(fix, side + 180), abeam, far, ...turn(start, side), start].map((p) => P(p));
+    if (kind === 'climbhold') return { pts: [...pts, P(fix)] }; // one lap: heightPoints flies as many as the height needs
+    const laps = f('laps');
     // INAV repeats a stretch with a jump. After the last lap, carry on to the fix once more and leave from it.
     if (laps > 1) pts.push({ jump: { to: 0, times: laps - 1 } });
     pts.push(P(fix));
@@ -124,20 +133,28 @@ function shape(w) {
   return { pts: [P(at)] };
 }
 
-// The circles of a 'spiral' item: arrive at the height the route already has, then go round, gaining or losing height
-// evenly, until at the item's own. As many turns as that takes at an easy rate. `before` is where the flight comes from.
-function spiralPoints(w, before, home, opt) {
-  const speed = opt.speed || 18, r = opt.loiter || 75, at = { lat: w.lat, lon: w.lon }, side = field(w, 'side');
+// An item that changes height while going round (circles, or a holding pattern): arrive at the height the route already
+// has, then go round, gaining or losing height evenly, until at the item's own. As many turns as that takes at an easy
+// rate. `before` is where the flight comes from.
+function heightPoints(w, before, home, opt) {
+  const speed = opt.speed || 18, r = opt.loiter || 75, at = { lat: w.lat, lon: w.lon }, side = field(w, 'side'), hold = kindOf(w) === 'climbhold';
   const from = before && metres(at, before) > 1 ? bearing(at, before) : before?.from ?? 180;
+  const lap = hold ? shape(w).pts : null, along = [0];
+  if (lap) for (let j = 1; j < lap.length; j++) along.push(along[j - 1] + metres(lap[j - 1], lap[j]));
+  const round = lap ? along[along.length - 1] : 2 * Math.PI * r;
   let alt = before ? before.alt : w.alt;
-  // straight from the launch: climb gently on the way to the circle, not round it at ground level
-  if (before && home && before.alt === 0 && metres(home, before) < 1) alt = Math.min(w.alt, metres(home, offset(at, from, r)) * 0.14);
+  // straight from the launch: climb gently on the way there, not round it at ground level
+  if (before && home && before.alt === 0 && metres(home, before) < 1) alt = Math.min(w.alt, metres(home, lap ? at : offset(at, from, r)) * 0.14);
   const rise = w.alt - alt, lim = vsLimits({ speed, weight: opt.weight, amps: opt.amps });
   const blow = opt.wind?.at ? opt.wind.at(w.lat, w.lon, w.alt).speed : opt.wind?.speed || 0; // downwind, there is less time for it
   const angle = rise > 0 ? Math.min(12, (opt.climb || 20) * 0.9) : 10;
   const rate = Math.max(0.5, Math.min(rise > 0 ? lim.climbLow * 0.6 : lim.diveLow * 0.7, speed * Math.tan(angle * RAD)) * speed / (speed + blow));
-  const turns = clampN(Math.ceil(Math.abs(rise) / (rate * 2 * Math.PI * r / speed)), 1, 12), n = turns * 8;
-  return Array.from({ length: n + 1 }, (_, j) => ({ ...offset(at, from + side * j * 45, r), alt: Math.round((alt + rise * j / n) * 10) / 10 }));
+  const turns = clampN(Math.ceil(Math.abs(rise) / (rate * round / speed)), 1, hold ? 6 : 12);
+  const height = (f) => Math.round((alt + rise * f) * 10) / 10;
+  if (!lap) return Array.from({ length: turns * 8 + 1 }, (_, j) => ({ ...offset(at, from + side * j * 45, r), alt: height(j / (turns * 8)) }));
+  const out = [{ lat: lap[0].lat, lon: lap[0].lon, alt: height(0) }];
+  for (let t = 0; t < turns; t++) for (let j = 1; j < lap.length; j++) out.push({ lat: lap[j].lat, lon: lap[j].lon, alt: height((t + along[j] / round) / turns) });
+  return out;
 }
 
 // Replace a sharp corner between `a`, `b` and `c` with points round an arc of radius `r` (a fly-by turn, as an airliner's
@@ -185,12 +202,13 @@ function compile(plan, opt = {}) {
     const firstItem = items.length;
     s.pts.forEach((p, j) => {
       const list = arcs.get(k++);
+      if (j && isHeight(wps[i])) return; // heightPoints flies the whole item from its first point
       if (p.jump) { items.push({ action: 'JUMP', lat: 0, lon: 0, alt: 0, p1: firstItem + p.jump.to + 1, p2: p.jump.times, item: i }); extra += p.jump.times; return; }
-      const points = kindOf(wps[i]) === 'spiral' ? spiralPoints(wps[i], prev && { lat: prev.lat, lon: prev.lon, alt: prev.alt, from: path.length ? bearing(prev, path[path.length - 1].a) : null }, home, opt) : list || [p];
+      const points = isHeight(wps[i]) ? heightPoints(wps[i], prev && { lat: prev.lat, lon: prev.lon, alt: prev.alt, from: path.length ? bearing(prev, path[path.length - 1].a) : null }, home, opt) : list || [p];
       points.forEach((q, n) => {
         items.push({ action: p.action || 'WAYPOINT', lat: q.lat, lon: q.lon, alt: q.alt, p1: p.p1 || 0, p2: 0, item: i }); counts[i]++;
         // "reached" is the middle of a rounded corner, or an item's own point
-        const reached = kindOf(wps[i]) === 'wp' || kindOf(wps[i]) === 'over' ? n === Math.floor(points.length / 2) : kindOf(wps[i]) === 'spiral' ? n === points.length - 1 : j === 0 && kindOf(wps[i]) !== 'approach';
+        const reached = kindOf(wps[i]) === 'wp' || kindOf(wps[i]) === 'over' ? n === Math.floor(points.length / 2) : isHeight(wps[i]) ? n === points.length - 1 : j === 0 && kindOf(wps[i]) !== 'approach';
         fly({ lat: q.lat, lon: q.lon, alt: q.alt }, i, reached || (kindOf(wps[i]) === 'approach' && p.action === 'LAND'));
       });
       if (p.action === 'POSHOLD_TIME') { const hold = prev; circle(hold, i, 1); prev = hold; }
@@ -387,26 +405,39 @@ function analyse(plan, ground, minClear = 30, step = 30, opt = {}) {
   return res;
 }
 
-// New heights so that nothing on the route is under `agl` above the ground. Only raises. Returns how many items changed,
-// or -1 while the ground under the route is not all known.
-function fixHeights(plan, ground, agl, opt = {}) {
+// Raise items until `shortOf` (how far a point on the track is below where it has to be, m) is satisfied everywhere.
+// Only raises. Returns how many items changed, or -1 while the ground under the route is not all known.
+function raise(plan, ground, agl, opt, prepare, shortOf) {
   const end = endOf(plan), all = end ? [...plan.wps, end] : plan.wps, before = all.map((w) => w.alt);
   for (let pass = 0; pass < 40; pass++) {
     const r = analyse(plan, ground, agl, 30, opt);
     if (r.unknown) { all.forEach((w, i) => (w.alt = before[i])); return -1; }
-    const need = all.map(() => 0);
+    const cap = prepare(r), need = all.map(() => 0);
     for (const leg of r.legs) {
-      const short = Math.max(0, ...leg.samples.filter((s) => !s.excused).map((s) => agl - s.clear));
+      const short = leg.samples.reduce((m, s) => Math.max(m, shortOf(s, leg)), 0);
       if (!(short > 0.5)) continue;
       // the leg is held up by the item it arrives at, and by the one it came from
       const i = leg.to >= 0 ? leg.to : end && leg.to === -1 ? plan.wps.length : plan.wps.length - 1;
       need[i] = Math.max(need[i], short);
       if (i > 0) need[i - 1] = Math.max(need[i - 1], short);
     }
-    if (!need.some(Boolean)) break;
-    need.forEach((m, i) => { if (m) all[i].alt = Math.min(6000, Math.ceil((all[i].alt + m) / 5) * 5); });
+    let moved = false;
+    need.forEach((m, i) => {
+      if (!m) return;
+      const alt = Math.min(cap, Math.ceil((all[i].alt + m) / 5) * 5);
+      if (alt > all[i].alt) { all[i].alt = alt; moved = true; }
+    });
+    if (!moved) break;
   }
   return all.filter((w, i) => w.alt !== before[i]).length;
+}
+// New heights so that nothing on the route is under `agl` above the ground.
+const fixHeights = (plan, ground, agl, opt = {}) => raise(plan, ground, agl, opt, () => 6000, (s) => (s.excused ? 0 : agl - s.clear));
+// New heights so that the launch point can see the route over the terrain. A landing circuit's way down is left alone,
+// and nothing is raised far past the highest height that would be seen: a climb out close under a ridge cannot be.
+function fixSight(plan, ground, agl, opt = {}) {
+  return raise(plan, ground, agl, opt, (r) => Math.min(6000, Math.ceil((sightLines(plan, r, ground).top + 30) / 5) * 5),
+    (s, leg) => (!s.hidden || (leg.to >= 0 && kindOf(plan.wps[leg.to]) === 'approach' && s.alt < agl) ? 0 : s.seen - s.alt + 2));
 }
 
 // The route flown the other way round. Patterns keep their own shape.
@@ -470,7 +501,7 @@ function perform(plan, res, cfg = {}, air = ALTUS) {
       else if (-vz > sink * 2) out.dive.hit.add(leg.to); else if (-vz > sink) out.dive.low.add(leg.to);
     }
     if (leg.after) continue;
-    const circling = kind === 'orbit' || kind === 'race' || kind === 'spiral';
+    const circling = kind === 'orbit' || kind === 'race' || isHeight(item || {});
     energy += (clampN(motor(circling ? load : 1) + mass * G * vz / air.eta, air.idle, air.maxPower) + extra) * leg.time; timed += leg.time;
   }
   const watts = timed ? energy / timed : level();
@@ -485,11 +516,11 @@ function perform(plan, res, cfg = {}, air = ALTUS) {
   const circle = (what, radius, at) => { const blow = blowAt(at), need = needs(radius, blow); if (need > bank + 2 && !(out.circles && out.circles.need >= need)) out.circles = { what, need, radius, fits: (speed + blow) ** 2 / (G * Math.tan(bank * RAD)) }; };
   plan.wps.forEach((w, i) => {
     if (kindOf(w) === 'orbit' || kindOf(w) === 'spiral' || (res.route.circles && i === plan.wps.length - 1 && !endOf(plan))) circle('circle', loiter, w);
-    if (kindOf(w) === 'race') circle('hold', field(w, 'width') / 2, w);
+    if (kindOf(w) === 'race' || kindOf(w) === 'climbhold') circle('hold', field(w, 'width') / 2, w);
   });
   if (res.route.circles && endOf(plan)) circle('circle', loiter, endOf(plan));
   const pts = plan.home ? [{ lat: plan.home.lat, lon: plan.home.lon, to: -1 }] : [];
-  plan.wps.forEach((w, i) => { for (const p of shape(w).pts) if (!p.jump) pts.push({ lat: p.lat, lon: p.lon, alt: p.alt, to: i, hold: kindOf(w) === 'race' || kindOf(w) === 'spiral' }); });
+  plan.wps.forEach((w, i) => { for (const p of shape(w).pts) if (!p.jump) pts.push({ lat: p.lat, lon: p.lon, alt: p.alt, to: i, hold: kindOf(w) === 'race' || isHeight(w) }); });
   const end = endOf(plan);
   if (end) pts.push({ ...end, to: -1 }); else if (plan.rth && plan.home) pts.push({ ...plan.home, to: -1 });
   for (let i = 1; i < pts.length - 1; i++) {
@@ -591,23 +622,35 @@ function flySim(track, o = {}) {
   return { total, at };
 }
 
-// ---- The radio and video link ----
-// Terrain between the pilot (goggles and radio about 1.6 m up at the launch point) and the aircraft, along the route that
-// `analyse` worked out. Trees and buildings are not known. Returns {far (m), blocked (Set of leg.to)}.
+// Whether the launch point can see the aircraft over the terrain, everywhere along the route, final circle and all, as
+// `analyse` worked out. Trees and buildings are not known. Marks each sample of each leg with `seen` (the lowest height
+// above the launch point that could be seen there) and `hidden`. Returns {far (m), blocked (Set of leg.to),
+// hidden (m of track out of sight), top (the highest `seen` among the hidden parts)}.
 function sightLines(plan, res, ground) {
-  const out = { far: res.maxFromHome, blocked: new Set() }, g0 = res.homeElev;
+  const out = { far: res.maxFromHome, blocked: new Set(), hidden: 0, top: 0 }, g0 = res.homeElev;
   if (!plan.home || g0 == null) return out;
-  const samples = res.legs.flatMap((leg) => (leg.after ? [] : leg.samples.map((s) => ({ s, to: leg.to }))));
-  const every = Math.max(1, Math.ceil(samples.length / 200));
-  for (let k = 0; k < samples.length; k += every) {
-    const { s, to } = samples[k], d = metres(plan.home, s);
-    if (d < 100 || out.blocked.has(to)) continue;
-    const n = Math.min(150, Math.ceil(d / 40)), eye = g0 + 1.6, craft = g0 + s.alt;
+  const eye = g0 + 1.6;
+  const lowest = (p) => {
+    const d = metres(plan.home, p);
+    if (d < 100) return -Infinity;
+    const n = Math.min(150, Math.ceil(d / 40));
+    let slope = -Infinity; // the steepest line from the pilot's eye that the ground calls for
     for (let i = 1; i < n; i++) {
-      const f = i / n, g = ground(plan.home.lat + (s.lat - plan.home.lat) * f, plan.home.lon + (s.lon - plan.home.lon) * f);
+      const f = i / n, g = ground(plan.home.lat + (p.lat - plan.home.lat) * f, plan.home.lon + (p.lon - plan.home.lon) * f);
       // the earth's curve hides a little too (with the usual bending of radio waves)
-      if (g != null && g + (d * f) * (d * (1 - f)) / (2 * 6371000 * 4 / 3) > eye + (craft - eye) * f + 1) { out.blocked.add(to); break; }
+      if (g != null) slope = Math.max(slope, (g + (d * f) * (d * (1 - f)) / (2 * 6371000 * 4 / 3) - 1 - eye) / f);
     }
+    return eye + slope - g0;
+  };
+  for (const leg of res.legs) {
+    let seen = -Infinity;
+    leg.samples.forEach((s, k) => {
+      if (k % 2 === 0 || k === leg.samples.length - 1) seen = lowest(s); // every 60 m or so is enough
+      s.seen = seen; s.hidden = s.alt < seen;
+      if (!s.hidden) return;
+      out.blocked.add(leg.to); out.top = Math.max(out.top, seen);
+      if (!leg.after) out.hidden += leg.len / (leg.samples.length - 1);
+    });
   }
   return out;
 }
@@ -679,6 +722,6 @@ function fromMission(xml) {
   return { plan, skipped };
 }
 
-const api = { MAX_WPS, KINDS, kindOf, field, clean, lapsOf, metres, bearing, offset, turnRadius, shape, flyBy, compile, endOf, cleanEnd, windTriangle, analyse, fixHeights, reverse, crosses, flightTrack, follow, simplify, toMission, fromMission, itemsXml, ALTUS, perform, sightLines, vsLimits, flySim };
+const api = { MAX_WPS, KINDS, kindOf, field, clean, lapsOf, metres, bearing, offset, turnRadius, shape, flyBy, compile, endOf, cleanEnd, windTriangle, analyse, fixHeights, reverse, crosses, flightTrack, follow, simplify, toMission, fromMission, itemsXml, ALTUS, perform, sightLines, fixSight, isHeight, vsLimits, flySim };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.PlanCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);
