@@ -544,6 +544,7 @@ no internet in the field.
 
 1. **Log in once.** On the dashboard's Plan tab (or in the MAVLink Hub window) press **Log in**, type your password on
    the page that opens, and you are sent back to the hub.
+   Neither the hub nor your browser is logged out by time passing (a browser left unopened for over a year will be).
 2. **Download before you leave.** The dashboard's Plan tab lists what is in the cloud. Press **Download** or **Download all
    new**. With the box ticked it also saves the maps, terrain, buildings and airspace around each route.
 3. **Fly offline.** Downloaded plans are ordinary saved plans on the hub.

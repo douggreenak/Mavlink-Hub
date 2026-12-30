@@ -115,7 +115,10 @@ test('the cloud site: sign in, save a plan, and a hub downloads it', { skip: !ha
   const login = await fetch(base + '/login', { method: 'POST', body: new URLSearchParams({ password }), redirect: 'manual' });
   assert.strictEqual(login.status, 303);
   const cookie = sessionOf(login);
-  assert.match(await (await fetch(base + '/', { headers: { Cookie: cookie } })).text(), /<head><script src="\/cloud-page\.js">/);
+  const first = await fetch(base + '/', { headers: { Cookie: cookie } });
+  assert.match(await first.text(), /<head><script src="\/cloud-page\.js">/);
+  const renewed = first.headers.getSetCookie().find((c) => c.startsWith('mavcloud='));
+  assert.ok(renewed.startsWith(cookie + ';') && /Max-Age=345[56]\d{4}/.test(renewed), 'each visit keeps the browser signed in: ' + renewed);
 
   const post = (url, body, headers = { 'X-Hub': '1' }) => fetch(base + url, { method: 'POST', headers: { Cookie: cookie, ...headers }, body: JSON.stringify(body) });
   assert.strictEqual((await post('/plans', route('Ridge'), {})).status, 403);

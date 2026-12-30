@@ -139,7 +139,7 @@ if ($path === '/hub/token' && $_SERVER['REQUEST_METHOD'] === 'POST') {
   });
   if (!$ok) send(401, ['error' => 'That log in has expired']);
   $key = bin2hex(random_bytes(24));
-  records('hubs', function (array &$all) use ($key) { $all[hash('sha256', $key)] = time(); $all = array_slice($all, -20, null, true); });
+  records('hubs', function (array &$all) use ($key) { $all[hash('sha256', $key)] = time(); $all = array_slice($all, -200, null, true); });
   send(200, ['key' => $key]);
 }
 
@@ -164,10 +164,12 @@ if (preg_match('#^/tiles/(street|sat|terrain)/(\d+)/(\d+)/(\d+)$#', $path, $m)) 
 }
 
 // A person, in a browser.
-ini_set('session.use_strict_mode', '1'); ini_set('session.gc_maxlifetime', '2592000');
+ini_set('session.use_strict_mode', '1'); // Staying signed in: 400 days is the longest a browser will keep a cookie, and every visit starts it again.
+const KEEP_SIGNED_IN = 34560000;
+ini_set('session.gc_maxlifetime', (string) KEEP_SIGNED_IN);
 if (!is_dir("$private/sessions")) mkdir("$private/sessions", 0700, true);
 session_save_path("$private/sessions");
-session_set_cookie_params(['lifetime' => 2592000, 'path' => '/', 'secure' => $https, 'httponly' => true, 'samesite' => 'Strict']);
+session_set_cookie_params(['lifetime' => KEEP_SIGNED_IN, 'path' => '/', 'secure' => $https, 'httponly' => true, 'samesite' => 'Strict']);
 session_name($https ? '__Host-mavcloud' : 'mavcloud');
 if (isset($_COOKIE[session_name()])) session_start();
 // The password set in the browser, if it has been changed, else the one from setup. A sign-in is tied to the password it
@@ -348,6 +350,7 @@ if ($path === '/plans' || $path === '/plans/delete' || $path === '/plans/restore
 if ($path !== '/' && $path !== '/login') { http_response_code(404); exit('Not found'); }
 header('Cache-Control: no-store');
 if ($signedIn) {   // the hub's own dashboard, showing only the planner
+  setcookie(session_name(), session_id(), ['expires' => time() + KEEP_SIGNED_IN, 'path' => '/', 'secure' => $https, 'httponly' => true, 'samesite' => 'Strict']);
   $page = str_replace('<head>', '<head><script src="/cloud-page.js"></script>', (string) file_get_contents(__DIR__ . '/app.html'));
   policy($page); echo $page;
   exit;
