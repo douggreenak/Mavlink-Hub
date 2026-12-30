@@ -547,6 +547,23 @@ function route(req, res) {
   } else if (url === '/cloud' && req.method === 'GET') {
     // ?refresh asks the cloud again; without it this answers at once from what was last seen
     if (new URLSearchParams(qs).has('refresh')) cloud.refresh().then((v) => json(res, v)); else json(res, cloud.view());
+  } else if (url === '/cloud/login' && req.method === 'GET') {
+    // the site sends the browser back to the address it used to reach this hub
+    const host = String(req.headers.host || ''), to = /^[\w.\-\[\]:]{1,200}$/.test(host) && cloud.start('http://' + host + '/cloud/return');
+    if (!to) return res.writeHead(404).end('Not found');
+    res.writeHead(302, { Location: to, 'Cache-Control': 'no-store' }).end();
+  } else if (url === '/cloud/return' && req.method === 'GET') {
+    const q = new URLSearchParams(qs);
+    cloud.finish(String(q.get('state')), String(q.get('code'))).then((r) => {
+      if (r.ok) { broadcast('event: plans\ndata: {}\n\n'); res.writeHead(303, { Location: '/#plan', 'Cache-Control': 'no-store' }); return res.end(); }
+      const text = r.error.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+      res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(`<!doctype html><meta name="viewport" content="width=device-width"><title>Log in</title><p style="font:16px system-ui">${text}</p><p style="font:16px system-ui"><a href="/#plan">Back to the hub</a></p>`);
+    }).catch((e) => { res.writeHead(500).end(e.message); });
+  } else if (url === '/cloud/logout' && req.method === 'POST') {
+    const origin = req.headers.origin;
+    if (req.headers['x-hub'] !== '1' || (origin && origin !== 'http://' + req.headers.host)) return res.writeHead(403).end('Refused');
+    cloud.logout(); broadcast('event: plans\ndata: {}\n\n'); json(res, cloud.view());
   } else if (url === '/cloud/get' && req.method === 'POST') {
     if (req.headers['x-hub'] !== '1') return res.writeHead(403).end('Refused');
     let body = '';

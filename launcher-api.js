@@ -150,7 +150,10 @@ function createLauncherApi(o) {
         push(); return json(res, 200, { ok: true, units: body.units });
       }
       if (url === '/launcher/cloud' && o.cloud) {
-        o.cloud.connect(body.key).then((r) => { push(); json(res, r.error ? 409 : 200, r); }); return;
+        if (body.action === 'login') open('release', `http://localhost:${port}/cloud/login`);
+        else if (body.action === 'logout') o.cloud.logout();
+        else return json(res, 400, { error: 'Unknown action' });
+        push(); return json(res, 200, { ok: true });
       }
       if (url === '/launcher/wifi') {
         if (body.action === 'settings' && hotspot.settingsUrl) { open('release', hotspot.settingsUrl); return json(res, 200, { ok: true }); }

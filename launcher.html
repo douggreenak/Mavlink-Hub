@@ -115,9 +115,7 @@ pre{margin:10px 0 0;max-height:190px;overflow:auto;background:var(--sh);border-r
  <section class="card" id="cloudcard" style="display:none">
   <h2>Cloud flight plans</h2>
   <div class="meta" id="cloudtxt" style="margin:0 0 8px"></div>
-  <label class="field" id="cloudkeybox">Hub key <input type="password" id="cloudkey" maxlength="128" autocomplete="off" spellcheck="false"></label>
-  <div class="meta bad" id="clouderr" style="display:none"></div>
-  <div class="row" style="margin-top:8px"><button class="primary" id="cloudgo">Connect</button><button id="cloudoff">Disconnect</button></div>
+  <div class="row" style="margin-top:8px"><button class="primary" id="cloudgo">Log in</button><button id="cloudoff">Log out</button></div>
  </section>
 
  <section class="card">
@@ -208,12 +206,11 @@ $('wifiset').onclick=$('wifiset2').onclick=()=>api('/launcher/wifi',{action:'set
 // ---- Cloud flight plans ----
 function renderCloud(s){
  const c=s.cloud,show=!!c&&c.enabled;$('cloudcard').style.display=show?'':'none';if(!show)return;
- $('cloudtxt').textContent=c.connected?`Connected to ${c.url.replace(/^https?:\/\//,'')} · ${c.count} plan${c.count===1?'':'s'} there. Download them on the dashboard's Plan tab.`:`Make plans at ${c.url.replace(/^https?:\/\//,'')} and download them here. Paste your hub key to connect.`;
- $('cloudkeybox').style.display=$('cloudgo').style.display=c.connected?'none':'';$('cloudoff').style.display=c.connected?'':'none';
+ $('cloudtxt').textContent=c.connected?`Logged in to ${c.url.replace(/^https?:\/\//,'')} · ${c.count} plan${c.count===1?'':'s'} there. Download them on the dashboard's Plan tab.`:`Log in to download the plans you make at ${c.url.replace(/^https?:\/\//,'')}.`;
+ $('cloudgo').style.display=c.connected?'none':'';$('cloudoff').style.display=c.connected?'':'none';
 }
-const cloudConnect=key=>{$('cloudgo').disabled=true;api('/launcher/cloud',{key}).then(r=>{$('cloudgo').disabled=false;$('clouderr').style.display=r.error?'':'none';$('clouderr').textContent=r.error||'';if(!r.error)$('cloudkey').value=''})};
-$('cloudgo').onclick=()=>cloudConnect($('cloudkey').value);
-$('cloudoff').onclick=()=>{if(confirm('Disconnect this hub from the cloud? Plans already downloaded stay.'))cloudConnect('')};
+$('cloudgo').onclick=()=>api('/launcher/cloud',{action:'login'});
+$('cloudoff').onclick=()=>{if(confirm('Log this hub out of the cloud? Plans already downloaded stay.'))api('/launcher/cloud',{action:'logout'})};
 async function copy(text,btn){
  try{await navigator.clipboard.writeText(text)}catch(e){const t=document.createElement('textarea');t.value=text;document.body.appendChild(t);t.select();try{document.execCommand('copy')}catch(x){}t.remove()}
  const o=btn.textContent;btn.textContent='Copied';setTimeout(()=>btn.textContent=o,1200);

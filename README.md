@@ -542,19 +542,19 @@ Plans can be made away from the hub at **https://mavlink.webservices.apexenginee
 patterns, flight check, INAV export) in any browser, behind a password. The hub then downloads them, so they are there with
 no internet in the field.
 
-1. **Connect the hub once.** In the MAVLink Hub window on the hub computer, under **Cloud flight plans**, paste the hub key
-   and press **Connect**.
+1. **Log in once.** On the dashboard's Plan tab (or in the MAVLink Hub window) press **Log in**, type your password on
+   the page that opens, and you are sent back to the hub.
 2. **Download before you leave.** The dashboard's Plan tab lists what is in the cloud. Press **Download** or **Download all
    new**. With the box ticked it also saves the maps, terrain, buildings and airspace around each route.
 3. **Fly offline.** Downloaded plans are ordinary saved plans on the hub.
 
 A plan changed in the cloud shows as **Newer in the cloud**. One you changed on the hub is only replaced after you agree.
-The hub only reads from the cloud: nothing on it is uploaded, and no telemetry goes there. The key is kept in the hub's data
+The hub only reads from the cloud: nothing on it is uploaded, and no telemetry goes there. The hub's key is kept in its data
 folder and is left out of backups.
 
 ### The password
 
-**Change password** at the top of the cloud page sets a new one (6 characters or more, not one of the obvious ones) and signs other browsers out. The hub key does not change.
+**Change password** at the top of the cloud page sets a new one (6 characters or more, not one of the obvious ones) and signs other browsers out. Hubs have to log in again.
 
 Guessing is limited: ten wrong tries in fifteen minutes from one address, and fifty an hour from all browsers that have
 never signed in. If someone is hammering the site, a new browser may have to wait; ones you already use are not affected.

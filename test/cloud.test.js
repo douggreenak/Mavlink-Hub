@@ -25,16 +25,20 @@ function fakeCloud() {
   };
   return { site, state };
 }
-function hubWith(cloud, dataDir = tmp()) {
+async function login(c) {   // what the browser does between the two halves
+  const to = new URL(c.start('http://hub.local:8080/cloud/return'));
+  return c.finish(to.searchParams.get('state'), 'code');
+}
+function hubWith(cloud, dataDir = tmp(), key = KEY) {
   const plans = createPlanStore(path.join(dataDir, 'plans'));
-  return { dataDir, plans, c: createCloud({ dataDir, plans, url: 'https://cloud.test/', envKey: '', get: cloud.state.get }) };
+  return { dataDir, plans, c: createCloud({ dataDir, plans, url: 'https://cloud.test/', envKey: '', get: cloud.state.get, post: async () => ({ key }) }) };
 }
 
 test('lists cloud plans and downloads them for offline use', async () => {
   const cloud = fakeCloud(); cloud.site.save(route('Ridge'));
   const { c, plans, dataDir } = hubWith(cloud);
   assert.strictEqual(c.view().connected, false);
-  assert.deepStrictEqual(await c.connect(KEY), { ok: true });
+  assert.deepStrictEqual(await login(c), { ok: true });
   const [p] = c.view().plans; assert.strictEqual(p.status, 'new');
   assert.strictEqual((await c.download(p.id)).status, 200);
   assert.strictEqual(plans.get(p.id).body.wps[0].alt, 100);
@@ -50,7 +54,7 @@ test('lists cloud plans and downloads them for offline use', async () => {
 
 test('a newer cloud version updates; a change made on the hub is never lost without asking', async () => {
   const cloud = fakeCloud(); cloud.site.save(route('Ridge'));
-  const { c, plans } = hubWith(cloud); await c.connect(KEY);
+  const { c, plans } = hubWith(cloud); await login(c);
   const id = c.view().plans[0].id; await c.download(id);
 
   cloud.site.save({ ...route('Ridge', 150), overwrite: true }); await c.refresh();
@@ -67,16 +71,18 @@ test('a newer cloud version updates; a change made on the hub is never lost with
   assert.strictEqual(plans.get(id).body.wps[0].alt, 150);
 });
 
-test('wrong key, no key, odd answers and "off"', async () => {
+test('logging in and out, odd answers and "off"', async () => {
   const cloud = fakeCloud(); cloud.site.save(route('Ridge'));
   const { c, dataDir, plans } = hubWith(cloud);
   assert.strictEqual((await c.download('a'.repeat(16))).status, 409);
-  assert.match((await c.connect('x'.repeat(40))).error, /did not accept/);
-  assert.strictEqual(c.view().connected, false);
-  assert.match((await c.connect('short')).error, /does not look like/);
-  await c.connect(KEY);
+  assert.match((await c.finish('nobody asked', 'code')).error, /expired/);
+  assert.match((await login(hubWith(cloud, tmp(), 'short').c)).error, /unexpected/);
+  const to = new URL(c.start('http://192.168.1.5:8080/cloud/return'));
+  assert.strictEqual(to.origin + to.pathname, 'https://cloud.test/link');
+  assert.match(to.searchParams.get('challenge'), /^[a-f0-9]{64}$/);
+  await login(c);
   assert.strictEqual((await c.download('../../etc/passwd')).status, 404);
-  await c.connect('');
+  c.logout();
   assert.deepStrictEqual(c.view().plans, []);
   const off = createCloud({ dataDir, plans, url: 'off', envKey: KEY, get: () => { throw new Error('asked'); } });
   assert.strictEqual((await off.refresh()).enabled, false);
@@ -120,7 +126,21 @@ test('the cloud site: sign in, save a plan, and a hub downloads it', { skip: !ha
 
   const dataDir = tmp(), plans = createPlanStore(path.join(dataDir, 'plans'));
   const hub = createCloud({ dataDir, plans, url: base, envKey: '' });
-  assert.deepStrictEqual(await hub.connect(key), { ok: true });
+  // "Log in": to the site's password page and back with a code
+  const back = `http://192.168.1.20:8080/cloud/return`;
+  const ask = new URL(hub.start(back));
+  assert.match(await (await fetch(ask)).text(), /192\.168\.1\.20:8080/);
+  for (const away of ['http://example.com/cloud/return', 'http://8.8.8.8/cloud/return', 'http://134744072/cloud/return', 'https://192.168.1.2/cloud/return', 'http://10.0.0.1.example.com/cloud/return']) {
+    const u = new URL(ask); u.searchParams.set('return', away);
+    assert.strictEqual((await fetch(u)).status, 400, away);
+  }
+  const form = (pw) => fetch(base + '/link', { method: 'POST', body: new URLSearchParams({ ...Object.fromEntries(ask.searchParams), password: pw }) });
+  assert.match(await (await form('wrong one')).text(), /not right/);
+  const went = /url=([^"]+)"/.exec(await (await form(password)).text())[1].replace(/&amp;/g, '&');
+  assert.ok(went.startsWith(back + '?'), went);
+  const q = new URL(went).searchParams;
+  assert.deepStrictEqual(await hub.finish(q.get('state'), q.get('code')), { ok: true });
+  assert.strictEqual((await fetch(base + '/hub/token', { method: 'POST', body: JSON.stringify({ code: q.get('code'), verifier: 'x' }) })).status, 401, 'a code works once');
   assert.strictEqual(hub.view().plans[0].status, 'new');
   assert.strictEqual((await hub.download(saved.id)).status, 200);
   const got = plans.get(saved.id).body;

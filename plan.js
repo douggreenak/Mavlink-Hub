@@ -391,14 +391,19 @@ function drawCloud(v) {
   $('cloudcard').style.display = v && v.enabled ? '' : 'none';
   if (!v || !v.enabled) return;
   const site = v.url.replace(/^https?:\/\//, '');
-  $('cloudmsg').textContent = !v.connected ? `Make plans anywhere at ${site} and fly them from here. To connect, open the MAVLink Hub window on the hub computer and enter your hub key.`
+  $('cloudmsg').textContent = !v.connected ? `Make plans anywhere at ${site} and fly them from here.`
     : v.error || (v.plans.length ? '' : `No plans in the cloud yet. Make one at ${site}.`);
   $('cloudmsg').style.display = $('cloudmsg').textContent ? '' : 'none';
   $('cloudbar').style.display = v.connected ? '' : 'none';
+  $('cloudlogin').style.display = v.connected && !/Log in again/.test(v.error) ? 'none' : '';
   $('cloudwhen').textContent = v.connected && v.checked ? 'Checked ' + new Date(v.checked).toLocaleString() : '';
   setHTML($('cloudlist'), v.plans.map((p) => `<li><b>${esc(p.name)}</b><span class="mute">${p.waypoints} wp · ${CLOUD_TAG[p.status]}</span>` +
     (p.status === 'saved' ? '' : `<button class="chip" data-id="${p.id}"${cloudBusy ? ' disabled' : ''}>${p.status === 'update' ? 'Update' : p.status === 'differs' ? 'Replace' : 'Download'}</button>`) + '</li>').join(''));
   $('cloudall').disabled = cloudBusy || !v.plans.some((p) => p.status === 'new' || p.status === 'update');
+}
+async function logoutCloud() {
+  if (!confirm('Log this hub out of the cloud? Plans already downloaded stay.')) return;
+  const v = await hub('/cloud/logout', {}); if (v.enabled !== undefined) drawCloud(v);
 }
 async function refreshCloud(ask) {
   if (window.CLOUD) return;
@@ -1633,6 +1638,7 @@ function initControls() {
   const num = (id, f) => { $(id).onchange = () => { const v = +$(id).value; if ($(id).value !== '' && Number.isFinite(v)) f(v); $(id).blur(); changed(); }; };
   $('cloudlist').addEventListener('click', (e) => { const id = e.target.dataset.id; if (id) fetchCloud([id]); });
   $('cloudall').onclick = () => fetchCloud((cloudView?.plans || []).filter((p) => p.status === 'new' || p.status === 'update').map((p) => p.id));
+  $('cloudlogout').onclick = logoutCloud;
   $('cloudcheck').onclick = () => refreshCloud(true);
   initPicker();
   window.addEventListener('hubplans', () => { refreshSaved(); refreshCloud(false); });

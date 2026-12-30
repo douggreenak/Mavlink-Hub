@@ -117,9 +117,37 @@ if ($path === '/airspace-lib.js') {
   exit;
 }
 
+// A file of small records, read and changed under a lock.
+function records(string $name, callable $change) {
+  global $private;
+  $h = fopen("$private/$name.json", 'c+'); if (!$h || !flock($h, LOCK_EX)) send(500, ['error' => 'The cloud could not open its records']);
+  @chmod("$private/$name.json", 0600);
+  $all = json_decode((string) stream_get_contents($h), true) ?: [];
+  $result = $change($all);
+  ftruncate($h, 0); rewind($h); fwrite($h, json_encode($all)); fclose($h);
+  return $result;
+}
+
+// A hub that has just been logged in swaps its one-time code for a key of its own. The code is no use without the secret
+// that only the hub holds.
+if ($path === '/hub/token' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+  $o = json_decode((string) file_get_contents('php://input', false, null, 0, 1024), true);
+  $code = is_string($o['code'] ?? null) ? $o['code'] : ''; $verifier = is_string($o['verifier'] ?? null) ? $o['verifier'] : '';
+  $ok = records('codes', function (array &$all) use ($code, $verifier) {
+    $id = hash('sha256', $code); $c = $all[$id] ?? null; unset($all[$id]);        // once only, right or wrong
+    return $c !== null && $c['until'] >= time() && hash_equals($c['challenge'], hash('sha256', $verifier));
+  });
+  if (!$ok) send(401, ['error' => 'That log in has expired']);
+  $key = bin2hex(random_bytes(24));
+  records('hubs', function (array &$all) use ($key) { $all[hash('sha256', $key)] = time(); $all = array_slice($all, -20, null, true); });
+  send(200, ['key' => $key]);
+}
+
 // A hub: it may only read, and shows its key in a header of its own.
 if (str_starts_with($path, '/hub/')) {
-  if (!password_verify((string) ($_SERVER['HTTP_X_HUB_KEY'] ?? ''), $config['hub_key_hash'])) send(401, ['error' => 'The cloud did not accept this hub key']);
+  $key = (string) ($_SERVER['HTTP_X_HUB_KEY'] ?? '');
+  $hubs = is_file("$private/hubs.json") ? json_decode((string) file_get_contents("$private/hubs.json"), true) ?: [] : [];
+  if (!isset($hubs[hash('sha256', $key)]) && !password_verify($key, $config['hub_key_hash'])) send(401, ['error' => 'The cloud did not accept this hub key']);
   if ($path === '/hub/plans') send(200, ['plans' => list_plans()]);
   if ($path === '/hub/plan') { $id = (string) ($_GET['id'] ?? ''); $p = read_plan($id); $p ? send(200, ['id' => $id] + $p) : send(404, ['error' => 'That plan is no longer in the cloud']); }
   // for cloud/password.sh: only the owner's reveal key can open this
@@ -174,6 +202,50 @@ function tries(string $do, bool $known = false): bool {
   return $ok;
 }
 $known = hash_equals(mark($hash), (string) ($_COOKIE[$https ? '__Host-mavknown' : 'mavknown'] ?? ''));
+
+// "Log in" on a hub. The password is typed here, and the browser goes back to the hub with a one-time code. Only to an
+// address on a home or field network: a link from somebody else cannot have the code sent out over the internet.
+function hub_address(string $url): ?string {
+  if (!preg_match('#^http://(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(:\d{1,5})?/cloud/return$#', $url, $m)) return null;
+  $host = strtolower(trim($m[1], '[]'));
+  if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4))
+    return preg_match('/^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/', $host) ? $m[1] . ($m[2] ?? '') : null;
+  if (str_contains($host, ':')) return preg_match('/^(::1$|fe80:|f[cd][0-9a-f]{2}:)/', $host) ? $m[1] . ($m[2] ?? '') : null;
+  // a computer's own name: one word, or a name only a local network answers to (numbers alone are another way to write an address)
+  return preg_match('/^([a-z][a-z0-9-]*|[a-z0-9-]+(\.[a-z0-9-]+)*\.(local|lan|home\.arpa))$/', $host) && !str_starts_with($host, '0x') ? $m[1] . ($m[2] ?? '') : null;
+}
+function page(string $title, string $body): never {
+  header('Content-Type: text/html; charset=utf-8'); header('Cache-Control: no-store');
+  echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' . $title . '</title><link rel="icon" href="/assets/icon.png">'
+    . '<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0;padding:16px}form{width:100%;max-width:320px;display:grid;gap:10px;text-align:center}'
+    . 'img{width:64px;margin:auto;border-radius:14px}input,button{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid #8886}button{background:#1a73e8;color:#fff;border:0;cursor:pointer}p{margin:0}p.bad{color:#d93025}</style></head><body>'
+    . $body . '</body></html>';
+  exit;
+}
+if ($path === '/link') {
+  $ask = $_SERVER['REQUEST_METHOD'] === 'POST' ? $_POST : $_GET;
+  $text = fn(string $k) => is_string($ask[$k] ?? null) ? $ask[$k] : '';
+  $return = $text('return'); $state = $text('state'); $challenge = $text('challenge'); $host = hub_address($return);
+  if ($host === null || !preg_match('/^[a-f0-9]{32}$/', $state) || !preg_match('/^[a-f0-9]{64}$/', $challenge)) { http_response_code(400); page('Log in', '<p>That log in link is not from a hub on your network.</p>'); }
+  $wrong = '';
+  if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (!tries('attempt', $known)) { http_response_code(429); $wrong = 'Too many tries. Wait a while, then try again.'; }
+    elseif (password_verify($text('password'), $hash)) {
+      tries('right', $known); remember_browser($hash);
+      $code = bin2hex(random_bytes(24));
+      records('codes', function (array &$all) use ($code, $challenge) { $all = array_filter($all, fn($c) => $c['until'] >= time()); $all[hash('sha256', $code)] = ['challenge' => $challenge, 'until' => time() + 300]; });
+      // a page that moves on by itself: a redirect straight from the form would be stopped by the rule on where forms may go
+      $to = htmlspecialchars($return . '?' . http_build_query(['state' => $state, 'code' => $code]), ENT_QUOTES);
+      header('Referrer-Policy: no-referrer');
+      page('Logged in', '<meta http-equiv="refresh" content="0;url=' . $to . '"><form><p>Logged in. Going back to your hub…</p><p><a href="' . $to . '">Back to the hub</a></p></form>');
+    }
+    else { sleep(1); $wrong = 'That password is not right.'; }
+  }
+  $hidden = '';
+  foreach (['return' => $return, 'state' => $state, 'challenge' => $challenge] as $k => $v) $hidden .= '<input type="hidden" name="' . $k . '" value="' . htmlspecialchars($v, ENT_QUOTES) . '">';
+  page('Log in your hub', '<form method="post" action="/link"><img src="/assets/icon.png" alt=""><h1>Log in your hub</h1><p>The hub at <b>' . htmlspecialchars($host) . '</b> will be able to read your flight plans.</p>'
+    . $hidden . '<input type="password" name="password" placeholder="Password" autocomplete="current-password" required autofocus><button>Log in</button><p class="bad">' . htmlspecialchars($wrong) . '</p></form>');
+}
 
 $message = '';
 if ($path === '/login' && $_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -241,6 +313,7 @@ if ($path === '/password' && $_SERVER['REQUEST_METHOD'] === 'POST') {
       && openssl_public_encrypt($new, $sealed, (string) file_get_contents("$private/reveal.pub"), OPENSSL_PKCS1_OAEP_PADDING)) $next['sealed'] = base64_encode($sealed);
   $f = "$private/password.json";
   if (file_put_contents("$f.tmp", json_encode($next), LOCK_EX) === false || !chmod("$f.tmp", 0600) || !rename("$f.tmp", $f)) send(500, ['error' => 'The new password could not be saved']);
+  @unlink("$private/hubs.json");   // hubs logged in with the old password have to log in again
   remember_browser($next['hash']); $_SESSION['in'] = hash('sha256', $next['hash']);   // same session: a new id would be lost to requests already on their way
   send(200, ['ok' => true]);
 }

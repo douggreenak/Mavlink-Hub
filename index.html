@@ -208,7 +208,7 @@ body.planning main{max-width:none}
 .planset summary{cursor:pointer;font-weight:500}.planset[open] summary{margin-bottom:10px}
 .planitem{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--out)}
 .planitem input{width:84px;font:inherit;padding:4px 8px;border-radius:8px;border:1px solid var(--out);background:var(--sl);color:var(--ink)}
-.cloudlist{list-style:none;margin:0;padding:0;max-height:220px;overflow:auto;font-size:13px}.cloudlist li{display:flex;gap:10px;align-items:center;padding:5px 0;border-top:1px solid var(--out)}.cloudlist b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.pbtns a.chip{text-decoration:none;cursor:pointer}.cloudlist{list-style:none;margin:0;padding:0;max-height:220px;overflow:auto;font-size:13px}.cloudlist li{display:flex;gap:10px;align-items:center;padding:5px 0;border-top:1px solid var(--out)}.cloudlist b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
 .wplist{list-style:none;margin:0;padding:0;max-height:260px;overflow:auto;border:1px solid var(--out);border-radius:8px;user-select:none}.wplist:empty{display:none}
 .wplist li{display:flex;align-items:center;gap:8px;padding:5px 8px;border-top:1px solid var(--out);cursor:pointer;font-size:13px}.wplist li:first-child{border-top:0}
 .wplist li.sel{background:var(--pc);color:var(--opc)}.wplist li .grip{cursor:grab;touch-action:none;opacity:.55;padding:0 2px}.wplist li b{min-width:22px}.wplist li .what{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -322,7 +322,8 @@ body.simming #v3dWrap{height:calc(100vh - 260px)}
    <div class="card" id="cloudcard" style="display:none"><h2>Cloud flight plans</h2>
     <p class="small" id="cloudmsg"></p>
     <ul id="cloudlist" class="cloudlist"></ul>
-    <div id="cloudbar"><div class="pbtns"><button class="chip on" id="cloudall">Download all new</button><button class="chip" id="cloudcheck">Check again</button></div>
+    <div class="pbtns" id="cloudlogin"><a class="chip on" href="/cloud/login">Log in</a></div>
+    <div id="cloudbar"><div class="pbtns"><button class="chip on" id="cloudall">Download all new</button><button class="chip" id="cloudcheck">Check again</button><button class="chip" id="cloudlogout">Log out</button></div>
      <label class="small pcheck"><input type="checkbox" id="cloudmaps" checked> Also save maps, terrain and airspace</label><span id="cloudwhen" class="mute small"></span></div>
    </div>
  </div>
